@@ -8,6 +8,7 @@ import { Sky, WEATHER } from "./sky.js";
 import { makePost } from "./post.js";
 import { Nature } from "./nature.js";
 import { Props } from "./props.js";
+import { MIESTA } from "./places.js";
 import { Person } from "./person.js";
 import { carModel, Car, Bike, bikeModel, CARS } from "./vehicles.js";
 import { G, facades } from "./materials.js";
@@ -87,6 +88,8 @@ ui.load(0.05, "Načítavam kopce, cesty a domy");
 const w = (g.w = await new World().load((p) =>
   ui.load(0.05 + p * 0.5, "Načítavam kopce, cesty a domy"),
 ));
+// skokov na mape uz je menej ako v starsej verzii
+if (g.save.jumps) g.save.jumps = g.save.jumps.filter((i) => i < w.ramps.length);
 ui.load(0.6, "Maľujem fasády");
 const fm = await facades();
 ui.load(0.75, "Sadím stromy");
@@ -157,7 +160,7 @@ fetch("/ip")
         ]);
     }
   const order = ["Prievidza", "Bojnice", "Sebedražie", "Koš", "Cigeľ"];
-  g.streets = {};
+  g.streets = { "Známe miesta": MIESTA.map(([n, x, z, a]) => ({ n, len: 0, at: [x, z, a / 57.2958] })) };
   for (const k of [
     ...order,
     ...Object.keys(T)
@@ -644,6 +647,7 @@ function hints() {
       ["Turbo", "Shift"],
       ["Šmyk", "Medzerník"],
       ["Výskok", "F"],
+      ["Wheelie", "W + Q"],
       ["Náklon a salto", "W / S vo vzduchu"],
       ["Otáčanie", "A / D vo vzduchu"],
       ["Zosadnúť", "E"],
@@ -772,6 +776,7 @@ canvas.addEventListener("click", () => {
   if (g.state === "play") canvas.requestPointerLock?.()?.catch?.(() => {});
 });
 document.addEventListener("pointerlockchange", () => {
+  C.lk = performance.now();
   if (
     !document.pointerLockElement &&
     g.state === "play" &&
@@ -782,9 +787,27 @@ document.addEventListener("pointerlockchange", () => {
 });
 addEventListener("mousemove", (e) => {
   if (g.state !== "play" || !(document.pointerLockElement || e.buttons)) return;
-  C.a -= e.movementX * 0.0026;
-  C.p = Math.max(-0.55, Math.min(1.25, C.p + e.movementY * 0.0022));
-  C.t = 1.6;
+  // Windows obcas posle jediny vymysleny velky pohyb mysi (aj hned po zachyteni kurzora) a pohlad by skocil inam. Skutocny rychly pohyb sa rozbieha postupne a pokracuje rovnakym smerom
+  const X = e.movementX,
+    Y = e.movementY,
+    d = Math.hypot(X, Y),
+    now = performance.now(),
+    q = (C.mv = (C.mv || 0) * Math.exp((C.mt - now) / 120 || 0)),
+    b = C.bad;
+  C.mt = now;
+  if (now - C.lk < 90 && d > 40) return;
+  if (d > 160 && d > 5 * q + 60) {
+    if (!(b && now - b[2] < 150 && b[0] * X + b[1] * Y > 0)) {
+      C.bad = [X, Y, now];
+      return;
+    }
+  }
+  C.bad = null;
+  C.mv = Math.max(q, d);
+  C.a -= X * 0.0026;
+  C.p = Math.max(-0.55, Math.min(1.25, C.p + Y * 0.0022));
+  C.t = 2.2;
+  C.f = 0;
 });
 g.input = () => {
   const o = {
@@ -793,12 +816,14 @@ g.input = () => {
       steer: (K.KeyA || K.ArrowLeft ? 1 : 0) - (K.KeyD || K.ArrowRight ? 1 : 0),
       hand: !!K.Space,
       jump: !!K.KeyF,
+      wheel: !!K.KeyQ,
       run: !!(K.ShiftLeft || K.ShiftRight),
     },
     gp = navigator.getGamepads?.()[0];
   if (gp) {
     if (Math.abs(gp.axes[0]) > 0.12) o.steer = -gp.axes[0];
     if (Math.abs(gp.axes[1]) > 0.2) o.lean = gp.axes[1];
+    if (gp.axes[1] > 0.6) o.wheel = true;
     o.thr = Math.max(o.thr, gp.buttons[7]?.value || 0);
     o.brk = Math.max(o.brk, gp.buttons[6]?.value || 0);
     o.hand ||= gp.buttons[0]?.pressed;
@@ -1179,6 +1204,13 @@ function tricks(dt) {
       }
     } else P.at = 0;
   }
+  const wl = P.mode === 3 && V.wheelie;
+  if (wl) {
+    V.wheelie = null;
+    V.nit = Math.min(1, V.nit + Math.min(0.4, wl.t * 0.08));
+    g.toast("Wheelie", wl.t.toFixed(1).replace(".", ",") + " s, " + Math.round(wl.d) + " m, turbo doplnené");
+    g.snd.beep(620, 0.25, 0.1);
+  }
   const t = P.mode === 3 && V.trick;
   if (!t) return;
   V.trick = null;
@@ -1273,6 +1305,29 @@ function foot(dt, I) {
   P.fs = h;
 }
 let SO = [];
+// zaparkovane auta na skutocnych miestach
+const parked = () => {
+  const p = g.pos();
+  for (const c of w.cars || []) {
+    const near = Math.hypot(c[0] - p.x, c[1] - p.z) < 260;
+    if (c.o) c.o.visible = near;
+    else if (near && !c.b) {
+      c.b = 1;
+      carModel(["handlovka", "vtacnik"][c[3]], c[4], "", true).then((o) => {
+        const s = Math.sin(c[2]),
+          k = Math.cos(c[2]),
+          f = w.top(c[0] + s * 1.3, c[1] + k * 1.3),
+          b = w.top(c[0] - s * 1.3, c[1] - k * 1.3);
+        c.y = (f + b) / 2;
+        o.position.set(c[0], c.y, c[1]);
+        o.rotation.set(Math.atan2(b - f, 2.6), c[2], 0, "YXZ");
+        scene.add(o);
+        c.o = o;
+      });
+    }
+  }
+};
+setInterval(() => g.mode !== 0 && g.pos && parked(), 700);
 const solids = () => {
   SO.length = 0;
   const y = (P.mode ? [0, P.bike, P.car, P.moto][P.mode] : P).p.y;
@@ -1285,6 +1340,10 @@ const solids = () => {
             a.p.z + Math.cos(a.yaw) * k,
             0.85,
           ]);
+  for (const c of w.cars || [])
+    if (c.o?.visible && Math.abs(c.y - y) < 3)
+      for (const k of [-1.3, 0, 1.3])
+        SO.push([c[0] + Math.sin(c[2]) * k, c[1] + Math.cos(c[2]) * k, 0.85]);
   for (const L of [g.nature.solid, g.props.solid])
     for (const s of L) if (!(Math.abs(s[3] - y) > (s[4] || 3))) SO.push(s);
   return SO;
@@ -1295,7 +1354,11 @@ function camera(dt) {
     h = g.head(),
     sp = m ? Math.abs(veh().speed) : 0;
   C.t -= dt;
-  if (m && C.t < 0) {
+  if (C.snap) C.f = 1;
+  C.f ??= 1;
+  // po rozhliadani sa kamera vracia za vozidlo az za jazdy a pozvolna, nie trhnutim
+  if (m && C.t < 0 && (sp > 2 || C.f === 1)) {
+    C.f = Math.min(1, C.f + dt / 1.8);
     let ta = h;
     if (m === 2 && sp > 5) {
       const v = P.car.v;
@@ -1303,8 +1366,8 @@ function camera(dt) {
     }
     let d = ta - C.a;
     d = Math.atan2(Math.sin(d), Math.cos(d));
-    C.a += d * (C.snap ? 1 : Math.min(1, dt * 4.2));
-    C.p += ((m === 2 ? 0.17 : 0.2) - C.p) * Math.min(1, dt * 2);
+    C.a += d * (C.snap ? 1 : Math.min(1, dt * (m === 3 ? 5.6 : 4.2) * C.f * C.f));
+    C.p += ((m === 2 ? 0.17 : 0.2) - C.p) * Math.min(1, dt * 2 * C.f);
   }
   if (C.m === 2 && m && !P.fall) {
     const o = veh().o,
@@ -1320,7 +1383,7 @@ function camera(dt) {
         m === 2
           ? o.rotation
           : new THREE.Euler(
-              o.rotation.x,
+              o.rotation.x + (veh().wh || 0) * 0.7,
               o.rotation.y,
               o.rotation.z * 0.2,
               "YXZ",
@@ -1353,27 +1416,53 @@ function camera(dt) {
       dx = -Math.sin(C.a) * cp,
       dy = Math.sin(C.p),
       dz = -Math.cos(C.a) * cp;
+    // stena, plot alebo kmen za hracom: smer pohladu ostava, kamera sa len plynulo priblizi. Blizsie nez na minimum nejde, radsej prejde cez stenu
     let k = 1;
-    const o = (C.o ||= {});
-    for (let i = 1; i <= 7; i++) {
-      const s = (i / 7) * D;
-      o.x = t.x + dx * s;
-      o.z = t.z + dz * s;
-      const y = t.y + dy * s;
-      if (w.collide(o, 0.22, y - 0.9)) {
-        k = Math.max(0.16, (i - 1) / 7);
-        break;
+    const o = (C.o ||= {}),
+      hit = (s) => {
+        o.x = t.x + dx * s;
+        o.z = t.z + dz * s;
+        return w.collide(o, 0.25, t.y + dy * s - 0.9);
+      },
+      N = Math.ceil(D / 0.5);
+    for (let i = 1; i <= N; i++) {
+      if (!hit((i / N) * D)) continue;
+      let a = ((i - 1) / N) * D,
+        b = (i / N) * D;
+      for (let j = 0; j < 4; j++) {
+        const c = (a + b) / 2;
+        hit(c) ? (b = c) : (a = c);
       }
+      k = a / D;
+      break;
     }
-    C.k =
-      C.k == null || k < C.k || C.snap
-        ? k
-        : C.k + (k - C.k) * Math.min(1, dt * 3);
+    for (const s of g.nature.solid) {
+      const X = s[0] - t.x,
+        Z = s[1] - t.z,
+        u = (X * dx + Z * dz) / (cp * cp || 1);
+      if (u < 0.5 || u > k * D + 0.6) continue;
+      const e = Math.hypot(X - dx * u, Z - dz * u),
+        r = s[2] + 0.2;
+      if (e < r) k = Math.min(k, (u - Math.sqrt(r * r - e * e) / (cp || 1)) / D);
+    }
+    k = Math.max(Math.min(1, (m ? 1.9 : 1.15) / D), k);
+    if (k < 0.99 && k <= C.k + 0.02) C.kh = 0.3;
+    else C.kh = (C.kh || 0) - dt;
+    if (C.k == null || C.snap) C.k = k;
+    else if (k < C.k) C.k += (k - C.k) * Math.min(1, dt * 9);
+    else if (C.kh <= 0) C.k += (k - C.k) * Math.min(1, dt * 2.6);
     const s = D * C.k;
     cam.position.set(t.x + dx * s, t.y + dy * s, t.z + dz * s);
-    const gy = w.ground(cam.position.x, cam.position.z, p.y + 1.6) + 0.38;
-    if (cam.position.y < gy) cam.position.y = gy;
-    cam.lookAt(t.x, t.y + (m ? 0.35 : 0.1), t.z);
+    const up = Math.max(
+      0,
+      w.ground(cam.position.x, cam.position.z, p.y + 1.6) + 0.38 - cam.position.y,
+    );
+    C.up =
+      C.up == null || C.snap
+        ? up
+        : Math.max(up - 0.12, C.up + (up - C.up) * Math.min(1, dt * (up > C.up ? 16 : 7)));
+    cam.position.y += C.up;
+    cam.lookAt(t.x, t.y + (m ? 0.35 : 0.1) * C.k, t.z);
   }
   C.snap = false;
   const fv = 62 + Math.min(20, sp * 0.3) + (m > 1 && veh().turbo ? 9 : 0);
@@ -1545,9 +1634,9 @@ g.step = (dt) => {
           fallStart(
             new V3(m.p.x, m.p.y + 0.5, m.p.z),
             m.a,
-            d.wall ? d.v : d.v * 0.8,
+            d.wall ? d.v : d.v * (d.back ? 0.6 : 0.8),
             d.up,
-            d.wall ? -4 : 7.5,
+            d.wall ? -4 : d.back ? -5 : 7.5,
             1,
           );
         else m.down = null;
@@ -1604,7 +1693,7 @@ g.step = (dt) => {
       mo ? V.rpm : 900,
       mo ? V.thr || 0 : 0,
       mo,
-      P.mode === 3 ? 1.3 : c.S.snd,
+      P.mode === 3 ? "moto" : Object.keys(CARS).find((k) => CARS[k] === c.S),
     );
     g.snd.amb(
       V ? Math.abs(V.speed) : P.sp,

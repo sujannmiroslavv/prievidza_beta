@@ -125,7 +125,7 @@ export class Sky {
     c.far = 700;
     c.updateProjectionMatrix();
     s.shadow.bias = -0.00009;
-    s.shadow.normalBias = (0.09 * R) / 70;
+    s.shadow.normalBias = (0.17 * R) / 70;
   }
   update(dt, cam, focus) {
     this.time = (this.time + (dt * this.speed) / 3600 + 24) % 24;

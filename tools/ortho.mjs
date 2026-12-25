@@ -1,0 +1,13 @@
+// Z leteckych snimok (Ortofotomozaika SR, GKU Bratislava, NLC, CC BY 4.0) spravi zmensenu mozaiku a masku zelene; farby striech z nej cita bake.mjs.
+import fs from 'node:fs'; import { Worker, isMainThread, workerData, parentPort } from 'node:worker_threads'; import jpeg from 'jpeg-js';
+const D = 'data/raw/ofoto/';
+if (!isMainThread) { const { L, from } = workerData, out = Buffer.alloc(L.length * 49152); L.forEach((k, i) => { try { const j = jpeg.decode(fs.readFileSync(D + k + '.jpg'), { useTArray: true }); for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) for (let c = 0; c < 3; c++) { const p = (y * 512 + x * 2) * 4 + c; out[i * 49152 + (y * 128 + x) * 3 + c] = (j.data[p] + j.data[p + 4] + j.data[p + 1024] + j.data[p + 1028] + 2) >> 2; } } catch { } }); parentPort.postMessage({ from, out }); }
+else {
+  const L = fs.readdirSync(D).filter(f => f.endsWith('.jpg')).map(f => f.slice(0, -4)).sort(), all = Buffer.alloc(L.length * 49152), n = 4, q = Math.ceil(L.length / n), t = Date.now(); fs.mkdirSync('data/cache', { recursive: true });
+  if (fs.existsSync('data/cache/orto.bin') && fs.readFileSync('data/cache/orto.json', 'utf8') === JSON.stringify(L)) fs.readFileSync('data/cache/orto.bin').copy(all); else await Promise.all([0, 1, 2, 3].map(i => new Promise((ok, no) => { const w = new Worker(new URL(import.meta.url), { workerData: { L: L.slice(i * q, i * q + q), from: i * q } }); w.on('message', m => { Buffer.from(m.out).copy(all, m.from * 49152); ok(); }); w.on('error', no); })));
+  fs.writeFileSync('data/cache/orto.bin', all); fs.writeFileSync('data/cache/orto.json', JSON.stringify(L));
+  // zelen: 64x64 buniek na dlazdicu (asi 1.6 m), bit = na snimke je rastlina, nie dlazba ani strecha
+  const g = Buffer.alloc(L.length * 512); let gr = 0; L.forEach((k, i) => { for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) { let r = 0, G = 0, b = 0; for (const [a, e] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { const p = i * 49152 + ((y * 2 + e) * 128 + x * 2 + a) * 3; r += all[p]; G += all[p + 1]; b += all[p + 2]; } const s = r + G + b, ex = (2 * G - r - b) / (s || 1); if (ex > .05 && (s < 1300 ? G >= b : (G - b) / s > .018 && s < 2200)) { g[i * 512 + ((y * 64 + x) >> 3)] |= 1 << (x & 7); gr++; } } });
+  const xy = new Int32Array(L.length * 2); L.forEach((k, i) => { const [x, y] = k.split('_').map(Number); xy[i * 2] = x; xy[i * 2 + 1] = y; }); fs.writeFileSync('public/world/green.bin', Buffer.concat([Buffer.from(new Int32Array([L.length]).buffer), Buffer.from(xy.buffer), g])); console.log('mozaika', L.length, 'dlazdic, zelen', (gr / L.length / 40.96).toFixed(0) + ' %', ((Date.now() - t) / 1000).toFixed(0) + ' s');
+}
+export {};

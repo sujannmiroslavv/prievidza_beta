@@ -487,5 +487,9 @@ const TERR = {
     vec2 p=vW.xz; vec3 a=texture2D(tA,p*.42).rgb/max(textureLod(tA,p,9.).rgb,vec3(.02)); vec3 b=texture2D(tB,p*.16).rgb/max(textureLod(tB,p,9.).rgb,vec3(.02)); vec3 c=texture2D(tC,p*.3).rgb/max(textureLod(tC,p,9.).rgb,vec3(.02));
     vec3 det=mix(mix(b,a,g),c,dark*g); float k=smoothstep(110.,6.,vd); det=mix(vec3(dot(det,vec3(.333))),det,.45);
     o=mix(o,o*clamp(det,.5,1.5),k*.85); float m=texture2D(tB,p*.021).g/max(textureLod(tB,p,9.).g,.02); o*=mix(1.,m,.22*smoothstep(900.,60.,vd));
+    // hradny kopec v Bojniciach: na snimke su cez svah prevratene strechy, v skutocnosti je zarasteny
+    float ck=1.-smoothstep(57.,69.,length(vW.xz-vec2(-3350.,-893.)));if(ck>0.){float cn=texture2D(tB,p*.05).g/max(textureLod(tB,p,9.).g,.02);o=mix(o,mix(vec3(.05,.085,.025),vec3(.115,.12,.05),clamp(cn-.55,0.,1.))*clamp(det,.6,1.4),ck);}
+    // vybielene dvory a chodniky na snimke: betonova siva namiesto snehovej bielej
+    float hl=dot(o,vec3(.3,.59,.11));o=mix(o,vec3(hl)*vec3(1.02,1.,.96),.45*smoothstep(.2,.5,hl)*(1.-g))*mix(1.,.5,smoothstep(.2,.75,hl));
     o=pow(o,vec3(1.08))*vec3(.66,.645,.6); o*=mix(1.,.72,uWet); float sn=uSnow*smoothstep(.55,.85,vWN.y); o=mix(o,vec3(.86,.9,.95)*(.9+.1*m),sn*.96); diffuseColor.rgb=o; }`,
 };

@@ -25,6 +25,8 @@ export class Roads {
             cr: [],
             rail: [],
             dk: [],
+            lot: [],
+            bay: [],
             mesh: null,
           }),
         );
@@ -56,6 +58,12 @@ export class Roads {
           w.railY?.[q],
         ]);
     });
+    for (const l of w.parks || []) {
+      let a = [1e9, 1e9, -1e9, -1e9];
+      for (let i = 1; i < l.length; i += 2) a = [Math.min(a[0], l[i]), Math.min(a[1], l[i + 1]), Math.max(a[2], l[i]), Math.max(a[3], l[i + 1])];
+      for (let x = Math.floor(a[0] / S); x <= Math.floor(a[2] / S); x++) for (let z = Math.floor(a[1] / S); z <= Math.floor(a[3] / S); z++) at((x + 0.5) * S, (z + 0.5) * S).lot.push([l, a]);
+    }
+    for (let i = 0; i < (w.bays || []).length; i += 3) at(w.bays[i] / 10, w.bays[i + 1] / 10).bay.push(i);
     this.mat = patch(
       new THREE.MeshStandardMaterial({
         transparent: true,
@@ -79,7 +87,7 @@ export class Roads {
         if(kd<.5){c=texture2D(tA,p*.22).rgb*.92;c*=.82+.3*n2;c=mix(c,vec3(dot(c,vec3(.33))),.6);float patchy=smoothstep(.72,.74,vn(floor(p*.35)+.5));c*=1.-.16*patchy;float wheel=exp(-pow((mod(au,3.3)-.85)*2.6,2.))+exp(-pow((mod(au,3.3)-2.35)*2.6,2.));c*=1.-.09*wheel;
           float fl=vK.y;float jf=smoothstep(7.,9.,jd);if(fl>.5){float cl=(1.-smoothstep(.055,.085,au))*step(mod(v,9.),4.5);float ed=fl>1.5?1.-smoothstep(.05,.08,abs(au-hw+.32)):0.;float ln=0.;if(vK.z>2.5)ln=(1.-smoothstep(.055,.085,abs(au-3.3)))*step(mod(v,9.),3.);mk=max(max(cl,ed),ln)*jf*smoothstep(.1,.35,n1+.35);}c=mix(c,vec3(.78),mk*.88);}
         else if(kd<1.5){c=texture2D(tP,vec2(u,v)*.6).rgb*(.8+.3*n2);}
-        else if(kd<2.5){c=texture2D(tG,p*.3).rgb*(.85+.3*n2);float gr=exp(-pow(u*2.2,2.));c=mix(c,vec3(.16,.2,.07)*(.7+.6*n1),gr*.75*step(hw,1.9));}
+        else if(kd<2.5){c=texture2D(tG,p*.3).rgb*(.85+.3*n2);float gr=exp(-pow(u*2.2,2.));c=mix(c,vec3(.16,.2,.07)*(.7+.6*n1),gr*.75*step(hw,1.9));if(vK.y>.5)c=vec3(dot(c,vec3(.4)))*vec3(1.03,1.,.95)*1.3;}
         else if(kd<3.5){mk=step(.5,fract(u))*smoothstep(.05,.3,n1+.2);c=vec3(.8);}
         else{c=texture2D(tG,p*.5).rgb*.75;float sl=step(fract(v/.62),.42)*step(au,1.3);c=mix(c,vec3(.23,.18,.14),sl);float ra=1.-smoothstep(.03,.045,abs(au-.75));c=mix(c,vec3(.5,.46,.43),ra);mk=ra;}
         float al=1.-smoothstep(hw-.12,hw+.3,au+(n1-.5)*(kd>1.5&&kd<2.5?.7:.18));if(kd>2.5&&kd<3.5)al=mk*.9;
@@ -113,6 +121,87 @@ export class Roads {
       }
       return n++;
     };
+    // parkoviska: obrys rozrezany po bunkach terenu, aby plocha lezala presne na zemi; kresli sa pod cestami
+    const cut = (p, ax, v, sg) => {
+      const o = [];
+      for (let i = 0; i < p.length; i++) {
+        const a = p[i],
+          b = p[(i + 1) % p.length],
+          da = (a[ax] - v) * sg,
+          db = (b[ax] - v) * sg;
+        if (da >= 0) o.push(a);
+        if (da >= 0 !== db >= 0) {
+          const t = da / (da - db);
+          o.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+      }
+      return o;
+    };
+    const cl = w.cell;
+    for (const [l, a] of h.lot) {
+      const q = [],
+        k = [l[0], 0, 0],
+        x0 = Math.max(a[0], h.x - S / 2),
+        x1 = Math.min(a[2], h.x + S / 2),
+        z0 = Math.max(a[1], h.z - S / 2),
+        z1 = Math.min(a[3], h.z + S / 2);
+      for (let i = 1; i < l.length; i += 2) q.push([l[i], l[i + 1]]);
+      const big = cut(cut(cut(cut(q, 0, x0, 1), 0, x1, -1), 1, z0, 1), 1, z1, -1);
+      for (let j = Math.floor((z0 - w.oz) / cl); j <= Math.floor((z1 - w.oz) / cl) && big.length > 2; j++) {
+        const rw = cut(cut(big, 1, w.oz + j * cl, 1), 1, w.oz + (j + 1) * cl, -1);
+        if (rw.length < 3) continue;
+        for (let i = Math.floor((x0 - w.ox) / cl); i <= Math.floor((x1 - w.ox) / cl); i++) {
+          const c = cut(cut(rw, 0, w.ox + i * cl, 1), 0, w.ox + (i + 1) * cl, -1);
+          if (c.length < 3) continue;
+          const v = c.map(([x, z]) => new THREE.Vector2(x, z)),
+            f = THREE.ShapeUtils.triangulateShape(v, []),
+            m = n;
+          for (const [x, z] of c) V(x, w.h(x, z), z, k[0] ? x - h.x : 0, k[0] ? z - h.z : 0, 1e5, 99, k);
+          for (const [e, d, g] of f) {
+            const s = (c[d][1] - c[e][1]) * (c[g][0] - c[e][0]) - (c[d][0] - c[e][0]) * (c[g][1] - c[e][1]);
+            if (Math.abs(s) > 1e-5) s > 0 ? I.push(m + e, m + d, m + g) : I.push(m + e, m + g, m + d);
+          }
+        }
+      }
+    }
+    // ciary medzi miestami na statie
+    for (const i of h.bay) {
+      const t = w.bays[i + 2];
+      if (t & 2) continue;
+      const x = w.bays[i] / 10,
+        z = w.bays[i + 1] / 10,
+        a = (t >> 2) / 100,
+        s = Math.sin(a),
+        c = Math.cos(a),
+        ln = (s0, d0, s1, d1) => {
+          // s pozdlz auta, d naprieč
+          const l = Math.hypot(s1 - s0, d1 - d0),
+            es = (-(d1 - d0) / l) * 0.055,
+            ed = ((s1 - s0) / l) * 0.055,
+            m = n;
+          for (let q = 0; q < 3; q++)
+            for (const e of [-1, 1]) {
+              const u = s0 + ((s1 - s0) * q) / 2 + es * e,
+                v = d0 + ((d1 - d0) * q) / 2 + ed * e,
+                X = x + s * u + c * v,
+                Z = z + c * u - s * v;
+              V(X, w.h(X, Z), Z, 0.75, 0, 1, 99, [3, 0, 0]);
+            }
+          for (let q = 0; q < 2; q++) I.push(m + q * 2, m + q * 2 + 2, m + q * 2 + 1, m + q * 2 + 1, m + q * 2 + 2, m + q * 2 + 3);
+        };
+      if (t & 1) {
+        ln(-2.95, -1, -2.95, 1);
+        ln(2.95, -1, 2.95, 1);
+      } else {
+        ln(-2.45, -1.275, 2.45, -1.275);
+        ln(-2.45, 1.275, 2.45, 1.275);
+      }
+    }
+    const deckY = (x, z, y, low) => {
+      if (!low) return y;
+      const g = w.lay(x, z);
+      return g > y && g - y < 0.6 ? g : y;
+    };
     const strip = (
       ax,
       az,
@@ -131,9 +220,24 @@ export class Roads {
       br,
     ) => {
       const L = v1 - v0,
-        st = Math.max(1, Math.ceil(L / (br ? 8 : 1.6))),
-        ov = k[0] === 3 ? 0 : 0.32,
-        cols = br
+        ov = k[0] === 3 ? 0 : 0.32;
+      // na najazde mosta lezi doska skoro na zemi: tam sa asfalt drzi vyssieho z dvojice doska a teren
+      const low =
+        br &&
+        [0, 0.25, 0.5, 0.75, 1].some((t) => {
+          const x = ax + (bx - ax) * t,
+            z = az + (bz - az) * t;
+          return [-1, 0, 1].some(
+            (c) =>
+              Math.abs(
+                w.lay(x + nax * c * hw, z + naz * c * hw) -
+                  br[0] -
+                  (br[1] - br[0]) * t,
+              ) < 0.45,
+          );
+        });
+      let st = Math.max(1, Math.ceil(L / (br ? (low ? 0.9 : 8) : 1.6))),
+        cols = br && !low
           ? [-1, 1]
           : hw < 1
             ? [-1, 0, 1]
@@ -144,8 +248,10 @@ export class Roads {
         H = [],
         ks = 0;
       const hy = (X, Z, t) =>
-        br ? br[0] + (br[1] - br[0]) * t : tn ? w.h(X, Z) : w.lay(X, Z);
-      if (!br)
+        br ? deckY(X, Z, br[0] + (br[1] - br[0]) * t, low) : tn ? w.h(X, Z) : w.lay(X, Z);
+      // na hrboloch treba hustejsiu siet, inak cez dlazbu presvita teren
+      for (let ps = 0; !br && ps < 3; ps++) {
+        H = [];
         for (let s = 0; s <= st; s++) {
           const t = s / st,
             x = ax + (bx - ax) * t,
@@ -159,6 +265,25 @@ export class Roads {
             }),
           );
         }
+        let m = 0;
+        const lift = H.map((a, s) =>
+          a.map((y, i) => {
+            const p = H[s - 1],
+              q = H[s + 1],
+              f = p && q ? y * 2 - p[i] - q[i] : 0,
+              g = i && i + 1 < a.length ? y * 2 - a[i - 1] - a[i + 1] : 0;
+            m = Math.max(m, Math.abs(f), Math.abs(g));
+            return Math.min(0.05, Math.max(0, f, g) * 0.28);
+          }),
+        );
+        if (m < 0.06 || ps === 2 || st > 60) {
+          for (let s = 0; s <= st; s++)
+            for (let i = 0; i < cols.length; i++) H[s][i] += lift[s][i];
+          break;
+        }
+        st *= 2;
+        cols = cols.flatMap((c, i) => (i ? [(c + cols[i - 1]) / 2, c] : [c]));
+      }
       const skip = (s) => {
         if (br || !s || s === st || s + 1 - ks > 8) return false;
         const A = H[ks],
@@ -180,13 +305,13 @@ export class Roads {
           z = az + (bz - az) * t,
           nx = nax + (nbx - nax) * t,
           nz = naz + (nbz - naz) * t,
-          row = cols.map((c) => {
+          row = cols.map((c, ci) => {
             const u = c * (hw + ov),
               X = x + nx * u,
               Z = z + nz * u;
             return V(
               X,
-              br ? hy(X, Z, t) : H[s][cols.indexOf(c)],
+              br ? hy(X, Z, t) : H[s][ci],
               Z,
               u,
               v0 + L * t,
@@ -300,7 +425,9 @@ export class Roads {
         k = [
           r.sf,
           r.sf
-            ? 0
+            ? r.sf === 2 && r.c < 9
+              ? 1
+              : 0
             : main && r.w > 5.5
               ? r.c <= 3 && w.mask(r.p[i * 2], r.p[i * 2 + 1]) && r.ms !== 50
                 ? 2

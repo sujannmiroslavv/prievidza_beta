@@ -1,5 +1,6 @@
 // Zo surovych dat (OSM + vyskove dlazdice) vyrobi subory sveta v public/world.
 import fs from "node:fs";
+import { lidar, owner } from "./lidar.mjs";
 const RE = 6378137,
   RAD = Math.PI / 180,
   C = 2 * Math.PI * RE,
@@ -29,6 +30,13 @@ const W = NX * N + 1,
   H = NY * N + 1;
 const OX = ((TX0 * C) / NT - C / 2 - MX0) * K,
   OZ = -(C / 2 - (TY0 * C) / NT - MY0) * K;
+// dlazdene plochy (autobusova stanica, namestie pred skolou): nerastie na nich trava ani stromy
+const PLAZA = [
+  [[-484, -324], [-384, -324], [-384, -277], [-484, -277]],
+  [[-234, -114.5], [-178, -103.5], [-151.5, -98.5], [-151.5, -127], [-176, -131], [-181, -114.5], [-234, -120]],
+  // namestie pred predajnou na Zapotockach
+  [[-384.5, -1203.5], [-340, -1176.5], [-345.1, -1167.9], [-389.6, -1194.9]],
+];
 const t0 = Date.now(),
   log = (...a) =>
     console.log(((Date.now() - t0) / 1000).toFixed(1) + "s", ...a);
@@ -405,6 +413,64 @@ const str = (s) => {
   }
   return sidx.get(s);
 };
+// koniec Cigla nad vlekom podla snimky a Street View: dlazdena ulica, od veznice domov strkova, polna cesta obchadza mur
+const G_ = (x, z) => ({
+  lon: (x / K + MX0) / RE / RAD,
+  lat: (2 * Math.atan(Math.exp((-z / K + MY0) / RE)) - Math.PI / 2) / RAD,
+});
+{
+  const G = G_,
+    by = (id) => rawRoads.find((e) => e.id === id),
+    a = by(174718895),
+    t = by(1388008124);
+  if (a && t && a.geometry.length === 13) {
+    const E = G(2161.5, 7097);
+    a.geometry.splice(11, 2, G(2152.5, 7082.7), E);
+    rawRoads.push({
+      ...a,
+      id: 1174718895,
+      nodes: a.nodes.slice(9),
+      geometry: a.geometry.slice(9),
+      tags: { ...a.tags, surface: "gravel", width: "3.8" },
+    });
+    a.nodes = a.nodes.slice(0, 10);
+    a.geometry = a.geometry.slice(0, 10);
+    a.tags = { ...a.tags, surface: "paving_stones" };
+    const n = t.geometry.length;
+    t.geometry.splice(n - 4, 4, G(2189, 7143), G(2164.5, 7122.5), G(2159, 7110), E);
+    rawRoads.splice(rawRoads.indexOf(by(1489794116)), 1);
+  } else log("POZOR: ulica v Cigli sa v mape zmenila");
+}
+{
+  // asfaltove parkovisko pred obchodom v Cigli: v mape chyba, na snimke je hned pri hlavnej ceste
+  const uz = (x, z) => {
+    let B = null;
+    for (const e of rawRoads)
+      if (e.type === "way" && e.geometry && e.tags.highway !== "footway")
+        e.geometry.forEach((g, i) => {
+          const d = Math.hypot(X(g.lon) - x, Z(g.lat) - z);
+          if (d < 1.5 && (!B || d < B.d)) B = { d, g, n: e.nodes[i] };
+        });
+    return B;
+  },
+    a = uz(1291.9, 6470.1),
+    b = uz(1260.8, 6439.6);
+  if (a && b)
+    rawRoads.push({
+      type: "way",
+      id: -200,
+      nodes: [a.n, -1001, -1002, b.n],
+      geometry: [a.g, G_(1285.4, 6473.4), G_(1260.9, 6449.6), b.g],
+      tags: { highway: "service", surface: "asphalt", width: "6.4" },
+    });
+  else log("POZOR: hlavna cesta pri obchode v Cigli sa v mape zmenila");
+}
+// cesta z Cigla k vleku: na zelanie dvojnasobne siroka (mapa sirku neuvadza, obycajna ucelova cesta ma 3,8 m)
+for (const id of [1303124181, 219694822, 764186974]) {
+  const e = rawRoads.find((r) => r.id === id);
+  if (e) e.tags = { ...e.tags, width: String(RW.service * 2) };
+  else log("POZOR: cesta k vleku sa v mape zmenila", id);
+}
 for (const e of rawRoads) {
   if (e.type !== "way" || !e.geometry) continue;
   const t = e.tags,
@@ -782,6 +848,36 @@ for (const r of rails)
     r.dy = L.map((v) => D1(y0 + ((y1 - y0) * v) / (L[n - 1] || 1) + 0.05));
   }
 // ---- profily ciest a kolaji
+// kus cesty, ktorou sa z krizovatky najpriamejsie pokracuje: vyhladzuje sa cez napojenie, inak by na kazdom spoji ostal hrbol
+const EXT = 9,
+  tunN = new Set(ways.filter((w) => w.tn).flatMap((w) => [w.nd[0], w.nd.at(-1)])),
+  follow = (w, end) => {
+    const n = w.nd.length,
+      i = end ? n - 1 : 0,
+      a = w.p[i],
+      b = w.p[end ? n - 2 : 1],
+      l = Math.hypot(a[0] - b[0], a[1] - b[1]) || 1;
+    let B = null;
+    for (const [q, k] of byNode.get(w.nd[i]) || []) {
+      if (q.br || q.tu || q.c > 11 || q.L.at(-1) < 6) continue;
+      for (const d of [1, -1]) {
+        if ((d > 0 && k === q.nd.length - 1) || (d < 0 && k === 0) || (q === w && d === (end ? -1 : 1))) continue;
+        const e = atS(q.p, q.L, q.L[k] + d * 6),
+          m = Math.hypot(e[0] - a[0], e[1] - a[1]) || 1,
+          c = ((e[0] - a[0]) * (a[0] - b[0]) + (e[1] - a[1]) * (a[1] - b[1])) / m / l;
+        if (c > 0.35 && (!B || c > B.c)) B = { c, q, k, d };
+      }
+    }
+    if (!B) return [];
+    const o = [],
+      T = B.q.L.at(-1);
+    for (let k = 1; k <= EXT; k++) {
+      const s = B.q.L[B.k] + B.d * k * 3;
+      if (s < 0 || s > T) break;
+      o.push(hAt(...atS(B.q.p, B.q.L, s)));
+    }
+    return o;
+  };
 for (const w of [...ways, ...rails]) {
   if (w.br || w.tu || w.c > 11) continue;
   const src = w.rail ? w.pp : w.p,
@@ -812,7 +908,24 @@ for (const w of [...ways, ...rails]) {
                   (w.c >= 10 ? 0.16 : 0.08),
             );
       }
-  h = smooth(h, w.rail ? 12 : w.c <= 6 ? 6 : 4);
+  if (w.rail) h = smooth(h, 12);
+  else {
+    const a = follow(w, 0).reverse(),
+      b = follow(w, 1);
+    h = smooth(smooth([...a, ...h, ...b], EXT), 3).slice(a.length, a.length + h.length);
+    // pred tunelom cesta nestupa na povrch nad nim, ale rovno do neho vchadza
+    for (const [n, e] of [[w.nd[0], 0], [w.nd.at(-1), 1]])
+      if (tunN.has(n) && L.at(-1) > 40) {
+        const T = L.at(-1),
+          at = (s) => h[Math.max(0, Math.min(h.length - 1, Math.round(((e ? T - s : s) / T) * (h.length - 1))))],
+          y = at(27),
+          g = Math.max(-0.02, Math.min(0.02, (y - at(39)) / 12));
+        for (let i = 0; i < h.length; i++) {
+          const s = e ? T - L[i] : L[i];
+          if (s < 27) h[i] = Math.min(h[i], y + g * (27 - s));
+        }
+      }
+  }
   if (!w.rail)
     w.nd.forEach((n, i) => {
       const v = lift.get(n);
@@ -882,10 +995,62 @@ for (const w of ways)
     along(w.p, w.w / 2 + 0.8, (k) => {
       M[k] = 7;
     });
+for (const o of PLAZA)
+  fill([[...o, o[0]]], (k) => {
+    M[k] = 7;
+  });
 log("cesty", ways.length);
 
 // ---------- voda: laserove meranie ma hladinu ako dno, preto sa koryto prehlbi pod nu
 const Gw = G.slice(); // teren pred hlbenim: voda ho smie prehlbit len o par decimetrov
+const pst = { stred: 0 };
+// bunky v otvore kratkeho mosta, ktore nelezia pod vozovkou inej cesty: smu sa hlbit aj vtedy, ked ich nasyp susednej cesty zdvihol
+const BR = new Uint8Array(W * H);
+for (const b of br) {
+  const len = b.L.at(-1);
+  if (len < 4 || len > 30) continue;
+  const [cx, cz] = b.p[0],
+    // konce mosta a smer, ktorym cesta z mosta pokracuje; bocna cesta pripojena pri opore sa nehlbi
+    E = [[b.p[0], b.p[1]], [b.p.at(-1), b.p.at(-2)]].map(([a, q]) => {
+      const l = Math.hypot(a[0] - q[0], a[1] - q[1]) || 1;
+      return [a[0], a[1], (a[0] - q[0]) / l, (a[1] - q[1]) / l];
+    }),
+    S_ = [];
+  for (const w of ways) {
+    if (w.br || w.tu || w.c > 12) continue;
+    for (let i = 0; i + 1 < w.p.length; i++) {
+      const [ax, az] = w.p[i],
+        [ex, ez] = w.p[i + 1],
+        R = len + 25;
+      if (Math.min(ax, ex) > cx + R || Math.max(ax, ex) < cx - R || Math.min(az, ez) > cz + R || Math.max(az, ez) < cz - R) continue;
+      const l = Math.hypot(ex - ax, ez - az) || 1e-6,
+        end = (x, z, vx, vz) => E.some((e) => Math.hypot(e[0] - x, e[1] - z) < 0.05 && (vx * e[2] + vz * e[3]) / (Math.hypot(vx, vz) || 1) > 0.7),
+        e0 = end(ax, az, ex - ax, ez - az),
+        e1 = end(ex, ez, ax - ex, az - ez);
+      S_.push([ax, az, (ex - ax) / l, (ez - az) / l, l, w.w / 2, e0, e1, e0 || e1]);
+    }
+  }
+  along(b.p, b.w / 2 + 9, (k, d, s, t, ov) => {
+    const q = b.L[s] + (b.L[s + 1] - b.L[s]) * t;
+    if (Math.abs(ov) > 0.01 || q < 0.7 || q > len - 0.7) return;
+    const x = OX + (k % W) * CELL,
+      z = OZ + Math.floor(k / W) * CELL;
+    // teren medzi bunkami sa prelina, preto okraj vozovky potrebuje celu bunku rezervy; len nadjazd k mostu prekryva jeho doska
+    for (const [ax, az, ux, uz, l, hw, e0, e1, own] of S_) {
+      const r = hw + (own && d < b.w / 2 + 1.5 ? 0.7 : CELL * 1.01);
+      const u = (x - ax) * ux + (z - az) * uz,
+        v = Math.max(0, Math.min(l, u));
+      // za koncom cesty, kde zacina most, uz vozovka nie je
+      if ((u < 0 && e0) || (u > l && e1)) continue;
+      if (Math.hypot(x - ax - ux * v, z - az - uz * v) < r) return;
+    }
+    BR[k] = 1;
+    if (d < b.w / 2 + 1) {
+      b.oq = (b.oq || 0) + q;
+      b.on = (b.on || 0) + 1;
+    }
+  });
+}
 const flow = (r, small) => {
   const p = resample(r.p, small ? 5 : 6),
     n = p.length,
@@ -915,6 +1080,44 @@ const flow = (r, small) => {
     p.forEach((q, i) => {
       q = p[i] = [q[0] + nr[i][0] * of[i], q[1] + nr[i][1] * of[i]];
     });
+    // pod mostom tecie potok stredom otvoru, nie cez nasyp pri jeho okraji
+    for (const b of br) {
+      const len = b.L.at(-1);
+      if (len < 4 || len > 30) continue;
+      const [bx, bz] = b.p[0];
+      for (let i = 0; i + 1 < n; i++) {
+        const [ax, az] = p[i];
+        if (Math.abs(ax - bx) > 45 || Math.abs(az - bz) > 45) continue;
+        const ux = p[i + 1][0] - ax,
+          uz = p[i + 1][1] - az;
+        let X_ = null;
+        for (let j = 0; j + 1 < b.p.length && !X_; j++) {
+          const [cx, cz] = b.p[j],
+            vx = b.p[j + 1][0] - cx,
+            vz = b.p[j + 1][1] - cz,
+            D = ux * vz - uz * vx;
+          if (Math.abs(D) < 1e-6) continue;
+          const t = ((cx - ax) * vz - (cz - az) * vx) / D,
+            v = ((cx - ax) * uz - (cz - az) * ux) / D;
+          if (t < 0 || t > 1 || v < 0 || v > 1) continue;
+          const l = Math.hypot(vx, vz);
+          X_ = [ax + ux * t, az + uz * t, b.L[j] + l * v, vx / l, vz / l];
+        }
+        if (!X_) continue;
+        // stred volneho otvoru; pri kratkych mostoch ho casto zuzuje nasyp hlavnej cesty
+        const m = b.on ? Math.max(1.6, Math.min(len - 1.6, b.oq / b.on)) : X_[2],
+          d = Math.max(-4, Math.min(4, m - X_[2]));
+        if (Math.abs(d) < len * 0.08) break;
+        pst.stred++;
+        p.forEach((q, k) => {
+          const e = Math.hypot(q[0] - X_[0], q[1] - X_[1]);
+          if (e > 9 || Math.abs(k - i) > 4) return;
+          const f = e < 3 ? 1 : 0.5 + 0.5 * Math.cos(((e - 3) / 6) * Math.PI);
+          p[k] = [q[0] + X_[3] * d * f, q[1] + X_[4] * d * f];
+        });
+        break;
+      }
+    }
   }
   const h0 = p.map((q, i) => {
     let m = 1e9;
@@ -948,7 +1151,7 @@ const flow = (r, small) => {
     lv = h.map((v) => v + (small ? -0.12 : 0.05)),
     cap = h.map((v, i) => (small ? 0.65 : 1.5) + hs[i] - v);
   along(p, half + sh, (k, d, s, t) => {
-    if (maxW[k] > (small ? 0.5 : 0.75)) return;
+    if (maxW[k] > (small ? 0.5 : 0.75) && !(small && BR[k])) return;
     const l = lv[s] + (lv[s + 1] - lv[s]) * t,
       bed = l - dp,
       f = d < half ? 0 : (d - half) / sh,
@@ -970,6 +1173,7 @@ const outStreams = streams.map((r) => ({
     p: flow(r, true),
   })),
   outRivers = rivers.map((r) => ({ w: r.w + 1.5, p: flow(r, false) }));
+log("potoky presunute do stredu mosta", pst.stred);
 // pod kazdym mostom musi byt naozaj priestor
 for (const w of br) {
   const p = resample(w.p, 2),
@@ -992,7 +1196,7 @@ for (const w of br) {
     stat.prazdne++;
     const edge = Math.min(2.4, len * 0.2);
     along(p, w.w / 2 + 7, (k, d, s, t, ov) => {
-      if (Math.abs(ov) > 0.01 || maxW[k] > 0.75) return;
+      if (Math.abs(ov) > 0.01 || (maxW[k] > 0.75 && !BR[k])) return;
       const S_ = L[s] + (L[s + 1] - L[s]) * t,
         e = Math.min(1, Math.max(0, (Math.min(S_, len - S_) - edge) / 2.5)),
         side = d < w.w / 2 + 2 ? 1 : 1 - (d - w.w / 2 - 2) / 5,
@@ -1536,9 +1740,143 @@ const BT = {
   canopy: 8,
   old: 9,
 };
+// domy, ktore v skutocnosti nestoja (luka na konci Cigla) a zive ploty, ktore su v skutocnosti pletivo
+const GONE = new Set([191714552]),
+  // vzhlad jednotlivych domov: c stena, rc strecha, rs tvar, h stena, rh strecha, st okna (+32 garaz, +64 kamenny obklad vedlajsich casti)
+  LOOK = {
+    191709046: { c: "#f3f0e8", rc: 0xa8714c, st: 29 + 32 + 64, g: [2086.6, 7071.4] },
+    1302561073: { c: "#f6f5f2", rc: 0x33363a, rs: 3, h: 3, rh: 2.5, st: 16 },
+    1087398454: { c: "#f8f8f6", rc: 0x4b5052, rs: 1, h: 4.2, rh: 0, st: 16 },
+    1087398455: { c: "#f8f8f6", rc: 0x4b5052, rs: 1, h: 4.2, rh: 0, st: 16 },
+    826469297: { c: "#f4efe4", rc: 0xc8643a, rs: 3, st: 16 },
+    1489794114: { c: "#e9dfcc", rc: 0xc2603a, rs: 3, h: 2.7, rh: 1.6 },
+    191708927: { c: "#ead6ae", rc: 0xd0713c },
+    191709077: { c: "#f2dc9c", rc: 0x8f7458, rs: 3 },
+    597198598: { c: "#f0e8d6", rc: 0x5d4a3e, rs: 3 },
+    // obchod: jedna dlha prizemna budova, vyklady a vchod kresli props.js
+    191714787: { o: [[1281.1, 6477.75], [1273.25, 6487.65], [1244.55, 6461.3], [1253.65, 6451]], c: "#a2abb4", rc: 0x737b80, ty: 7, rs: 1, h: 4.3, rh: 0, y: 442.1, sh: 0x3fffffff },
+    [-101]: { c: "#a2abb4", rc: 0x9a9c9a, ty: 7, rs: 1, h: 2.6, rh: 0, y: 439.5, sh: 0x3fffffff },
+    [-103]: { c: "#a39f97", rc: 0xa39f97, ty: 7, rs: 1, h: 0.9, rh: 0, y: 441.2, sh: 0x3fffffff },
+    [-102]: { c: "#5a3d2c", rc: 0x7d6a56, rs: 1, h: 2.6, rh: 0, st: 3 },
+    // pizzeria: prizemie okrove, poschodie ruzove, vedla kryta terasa na stlpoch
+    191714693: { c: "#e0a468", rc: 0x5c5149, h: 5.4, rh: 3.5, f1: 1, st: 385 },
+    2016993: { rs: 2, ty: 8, h: 3, rh: 1.7, st: 1 },
+  },
+  MESH = new Set([1489794117, 1489794118]);
+// miesta postavene rucne (src/places.js a tabulka nizsie): utrzky striech z lasera by sa s nimi prekryvali
+const VOID = [
+    [[-482, -323], [-386, -323], [-386, -273], [-482, -273]], // striesky autobusovej stanice
+    [[-248, -113], [-177, -99], [-182, -58], [-250, -68]], // skola piaristov
+  ],
+  // skola a klastor piaristov: styri kridla okolo dvoch dvorov, obrys zo satelitnej snimky (u pozdlz priecelia, v do hlbky)
+  SK = (u0, u1, v0, v1) => [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(([u, v]) => [-235.3 + u * 0.9816 - v * 0.1907, -106.3 + u * 0.1907 + v * 0.9816]);
+Object.assign(LOOK, Object.fromEntries([-110, -111, -112, -113, -114].map((k) => [k, { c: "#efe3bd", rc: 0x5f8272, ty: 9, rs: 3, h: 11.6, rh: 4.7, y: 272.1 }])));
+Object.assign(LOOK, {
+  // Socialna poistovna: okna a zelene pasy kresli places.js
+  55584194: { o: [[178, 136.5], [190.6, 136.2], [192.1, 188.5], [179.6, 188.9]], c: "#e4efd8", rc: 0x7d8a78, ty: 7, rs: 1, h: 26.4, rh: 0, st: 512 },
+  55584195: { c: "#cfe2bd", ty: 7 },
+  55584196: { c: "#dcead0", ty: 7 },
+  // vezovy dom s kaviarnou na najvyssom podlazi
+  372324409: { c: "#b3c79a" },
+  372324406: { c: "#93ad78" },
+  112667323: { c: "#93ad78" },
+  372324411: { c: "#b3c79a" },
+  372324407: { c: "#93ad78" },
+  243432365: { c: "#3d4247", rc: 0x3a3e42 },
+  372324412: { c: "#4b5056" },
+  // nakupne centrum, dva supermarkety a rychle obcerstvenie: priecelia kresli places.js
+  120671007: { c: "#a9adb1", rc: 0xb9bcbe, ty: 3, rs: 1, h: 10, st: 512 },
+  137637469: { c: "#8d9297", rc: 0xaaaeb1, ty: 3, rs: 1, h: 14, st: 512 },
+  33679489: { solo: 1, c: "#b9bcbf", rc: 0xc4c6c8, ty: 3, rs: 1, h: 7, st: 512 },
+  47889216: { solo: 1, c: "#b9bcbf", rc: 0xc4c6c8, ty: 3, rs: 1, h: 8, st: 512 },
+  101238424: { solo: 1, c: "#4a4f47", rc: 0x6b6f70, ty: 3, rs: 1, h: 5.2, st: 512 },
+  292292744: { c: "#e9e4d8", rc: 0x8b8a86, ty: 9, rs: 3 },
+});
+// Bojnicky zamok podla fotografii a laseru. top/min: nadmorska vyska rimsy a spodku, rh strecha,
+// st: 1 cimburie, 2 ochodza na krakorcoch, 4 kaplnka, 8 mozaikova strecha, 16 kamen, 32 bez okien
+const MED = 0x64857a,
+  SKR = 0xa9563c;
+Object.assign(LOOK, {
+  58378610: { top: 341, rh: 4, rs: 3, rc: 0x4d626b },
+  243261707: { top: 336, rh: 1.6, rs: 4, rc: MED, st: 3 },
+  243261708: { top: 326.5, rh: 6, rs: 2, rc: SKR, st: 0 },
+  243261709: { top: 326, rh: 2.2, rs: 3, rc: 0x7d5347, st: 1 },
+  243261710: { top: 334, rh: 7, rs: 4, rc: SKR, st: 1, c: "#e2c7a6" },
+  243261711: { top: 329.5, rh: 6.5, rs: 4, rc: SKR },
+  243261712: { top: 329, rh: 5.5, rs: 2, rc: SKR },
+  243398819: { top: 321.5, rh: 0, rs: 1, st: 1 + 32 },
+  243398820: { top: 332, rh: 0, rs: 1, rc: MED, st: 3 },
+  292702102: { top: 357, rh: 5, rs: 4, rc: MED, st: 2 },
+  345009508: { min: 356, top: 363, rh: 14, rs: 4, rc: MED },
+  292702105: { top: 350, rh: 3.5, rs: 4, rc: MED, st: 2 },
+  345009507: { top: 357.5, rh: 10, rs: 4, rc: MED },
+  345009509: { top: 351.5, rh: 6, rs: 3, rc: MED },
+  345009510: { top: 351.5, rh: 6, rs: 3, rc: MED },
+  292702106: { top: 334, rh: 8.5, rs: 3, rc: 0x5b666d, st: 1 + 4 },
+  292702107: { top: 330, rh: 3.6, rs: 3, rc: MED },
+  292702109: { top: 331, rh: 0, rs: 1, st: 3 },
+  345009511: { min: 330.4, top: 331.4, rh: 10.5, rs: 3, rc: 0x3d5a49, st: 8 + 32 },
+  345009512: { top: 331.5, rh: 0, rs: 1, st: 1 },
+  292702110: { top: 328, rh: 5, rs: 3, rc: MED, st: 2 },
+  292702111: { top: 326, rh: 0, rs: 1, st: 1 },
+});
+// mestske a obecne urady: farby podla fotografii, nad vchodom strieska s napisom a vlajky
+const URAD = {
+  50341683: ["MESTSKÝ ÚRAD", 180],
+  587531660: ["MESTSKÝ ÚRAD"],
+  170301899: ["MESTSKÝ ÚRAD"],
+  331999716: ["OBECNÝ ÚRAD", 139],
+  51696971: ["OBECNÝ ÚRAD", 65],
+  191709063: ["OBECNÝ ÚRAD", -90],
+  51067422: ["OBECNÝ ÚRAD"],
+  172610992: ["OBECNÝ ÚRAD"],
+  54602638: ["OBECNÝ ÚRAD"],
+  183960140: ["OBECNÝ ÚRAD"],
+  98293657: ["OBECNÝ ÚRAD"],
+  57890655: ["OBECNÝ ÚRAD"],
+  176757139: ["OBECNÝ ÚRAD"],
+  59165179: ["OBECNÝ ÚRAD"],
+};
+Object.assign(LOOK, {
+  50341683: { c: "#e6e3da", st: 2 },
+  50341682: { c: "#a2484a", st: 2 },
+  331999716: { c: "#d9bc9e", rc: 0x6e4543, st: 1 },
+  51696971: { c: "#f1e6a4", rc: 0x83423a, h: 7, rh: 4.6, rs: 3 },
+  191709063: { c: "#efdfb2" },
+  51067422: { c: "#f3f3ef", rc: 0x66736c, ty: 7, h: 6.8, rh: 3.2, rs: 3, st: 4 },
+});
+// Kostoly: h rimsa lode, rh strecha, tw veza [dx, dz od taziska, pol sirky, rimsa, tvar helmy, vyska helmy, farba helmy, kamenna]
+// helma: 1 ihlan, 2 cibula, 3 nizky ihlan, 4 ihlan so stihlou vezickou, 5 plocha stresna doska
+const ZEL = 0x7b9d8d;
+Object.assign(LOOK, {
+  47889173: { c: "#f0e3b2", rc: 0x5f8272, h: 14, rh: 6.6, keep: [243398821], tw: [-2.4, -11.9, 3.3, 31, 2, 11, 0x4f6f62, 2] },
+  243398821: { c: "#f0e3b2", h: 21.4, rs: 1, rh: 0, st: 1 },
+  255441045: { c: "#cdb98c", rc: 0x5a4a3c, rs: 4, h: 4.4, rh: 3.2, st: 1 },
+  255441046: { c: "#cdb98c", rc: 0x5a4a3c, rs: 4, h: 5, rh: 4, st: 1 },
+  255441047: { c: "#cdb98c", rc: 0x5a4a3c, rs: 4, h: 5, rh: 4, st: 1 },
+  255441048: { c: "#cdb98c", rc: 0x5a4a3c, rs: 4, h: 5, rh: 4, st: 1 },
+  255441049: { c: "#cdb98c", rc: 0x5a4a3c, rs: 4, h: 5, rh: 4, st: 1 },
+  48957386: { c: "#f1f0ea", rc: ZEL, h: 10.5, rh: 9, tw: [-21.6, 0.9, 4, 28, 2, 13, 0x4f6f62] },
+  47889267: { c: "#efeee8", rc: 0x55706b, h: 7, rh: 8, tw: [-15.1, 6.4, 3.2, 18.3, 2, 10, 0x33383a] },
+  49065375: { c: "#efe2bd", rc: 0x5c7878, h: 9, rh: 8.3, tw: [-20.8, -5.6, 3.9, 21.5, 2, 10, 0x46585a] },
+  52046128: { c: "#efe6d2", h: 4.6, rh: 7.4, rs: 4 },
+  54602802: { c: "#f3efe6", rc: 0xc4643c, h: 8, rh: 7, tw: [14.3, 0.4, 2.7, 21, 1, 14, 0x4b5658] },
+  58209177: { c: "#efe9dc", h: 6.5, rh: 4.2, tw: [1.2, -10.4, 2.3, 14.5, 3, 2.6, 0x6b4a3c] },
+  60253790: { c: "#f2ead8", h: 8, rh: 6.5, tw: [11.4, 12.7, 2.5, 20, 3, 3.4, 0x7a4a3a] },
+  98293780: { c: "#efece4", rc: 0xb6c0c2, h: 9.5, rh: 8.2, tw: [-11.1, -3.2, 3.3, 24, 2, 8.7, 0x6a9c8c] },
+  183960154: { c: "#efe8d8", rc: 0x56706f, h: 9, rh: 9, tw: [-16.2, -9.8, 3.1, 19, 2, 7, 0x56706f] },
+  191708922: { c: "#f2efe6", rc: 0x4a4240, h: 5.6, rh: 5, tw: [-9.6, 3, 2.9, 11.8, 1, 5.2, 0x4a4240, 1] },
+  240828561: { c: "#efd9a4", rc: 0xa9503a, h: 10, rh: 8, tw: [-24.8, 3, 2.9, 20.5, 2, 10, 0x4c5a58] },
+  243919034: { c: "#efece4", rc: 0x7f93a3, h: 12, rh: 0, rs: 1 },
+  306687888: { c: "#eeeae0", h: 6.2, rh: 0, rs: 1, tw: [-7.1, 6.6, 2.1, 23, 5, 1.4, 0x5b4034] },
+  331999665: { c: "#efe5b4", rc: 0xa8584a, h: 7, rh: 5, tw: [-10.4, -4.7, 2.9, 14.6, 4, 7.6, 0x8a4038] },
+});
 const raw = [],
   parts = [];
 for (const e of load("buildings")) {
+  if (GONE.has(e.id)) continue;
+  // clenovia vztahu "building" su v mape aj samostatne, druhy raz by sa prekryvali
+  if (e.type === "relation" && e.tags?.type === "building") continue;
   const r = rings(e);
   if (!r) continue;
   const t = e.tags || {};
@@ -1577,10 +1915,152 @@ const castleX = X(18.5779),
     const v = parseFloat(String(s ?? "").replace(",", "."));
     return isFinite(v) ? v : 0;
   };
+// ---------- skutocne strechy: laserove skenovanie (obrys, vyska, tvar) a letecka snimka (farba)
+const ORT = fs.existsSync("data/cache/orto.bin")
+    ? {
+        d: fs.readFileSync("data/cache/orto.bin"),
+        i: new Map(
+          JSON.parse(fs.readFileSync("data/cache/orto.json", "utf8")).map(
+            (k, i) => [k, i * 49152],
+          ),
+        ),
+      }
+    : null,
+  ortPx = (x, z) => {
+    const a = ((x / K + MX0) / (2 * Math.PI * 6378137) + 0.5) * 262144,
+      b = (0.5 - (-z / K + MY0) / (2 * Math.PI * 6378137)) * 262144,
+      o = ORT.i.get(Math.floor(a) + "_" + Math.floor(b));
+    if (o == null) return null;
+    const p =
+      o + (Math.floor((b % 1) * 128) * 128 + Math.floor((a % 1) * 128)) * 3;
+    return [ORT.d[p], ORT.d[p + 1], ORT.d[p + 2]];
+  };
+// farba strechy: priemer osvetlenej casti plochy, bez okrajov a bez oparu; [cislo farby, cervenost, podiel zelene]
+const roofCol = (o) => {
+  if (!ORT) return null;
+  let x0 = 1e9,
+    x1 = -1e9,
+    z0 = 1e9,
+    z1 = -1e9;
+  for (const q of o) {
+    x0 = Math.min(x0, q[0]);
+    x1 = Math.max(x1, q[0]);
+    z0 = Math.min(z0, q[1]);
+    z1 = Math.max(z1, q[1]);
+  }
+  const cx = (x0 + x1) / 2,
+    cz = (z0 + z1) / 2,
+    st = Math.max(0.6, Math.sqrt(((x1 - x0) * (z1 - z0)) / 500)),
+    L = [];
+  let gr = 0,
+    n = 0;
+  for (const k of [0.8, 0.98]) {
+    L.length = gr = n = 0;
+    for (let x = x0; x <= x1; x += st)
+      for (let z = z0; z <= z1; z += st) {
+        if (!inside(o, cx + (x - cx) / k, cz + (z - cz) / k)) continue;
+        const c = ortPx(x, z);
+        if (!c) continue;
+        n++;
+        if (c[1] > c[0] * 1.08 && c[1] > c[2] * 1.04) gr++;
+        L.push([c[0] + c[1] + c[2], ...c]);
+      }
+    if (L.length > 7) break;
+  }
+  if (!L.length) return null;
+  L.sort((a, b) => a[0] - b[0]);
+  const a = Math.floor(L.length * 0.42),
+    b = Math.max(a + 1, Math.floor(L.length * 0.92)),
+    s = [0, 0, 0];
+  for (let i = a; i < b; i++)
+    for (let c = 0; c < 3; c++) s[c] += L[i][c + 1] / (b - a);
+  // vyvazenie bielej: asfalt ma na snimke (150,161,158), najtmavsie miesta su modre od oparu
+  const v = s.map((q, c) =>
+      Math.max(0, (q - [12, 24, 28][c]) * [0.906, 0.912, 0.96][c]),
+    ),
+    m = (v[0] + v[1] + v[2]) / 3,
+    // palena krytina: slnko ju na snimke vybieli, vrati sa jej sytost
+    R_ = (v[0] - v[2]) / (m || 1) > 0.16,
+    w = v.map((q) =>
+      Math.max(
+        4,
+        Math.min(255, Math.round((m + (q - m) * (R_ ? 1.32 : 1.05)) * (R_ ? 0.88 : 1))),
+      ),
+    );
+  return [
+    (w[0] << 16) | (w[1] << 8) | w[2],
+    (v[0] - v[2]) / (m || 1),
+    n ? gr / n : 0,
+  ];
+};
+// posunie nezdielane hrany dovnutra o presah strechy
+const inset = (o, sh, d) => {
+  const p = o.slice(0, -1),
+    n = p.length,
+    s = area(o) > 0 ? 1 : -1,
+    E = p.map((a, i) => {
+      const b = p[(i + 1) % n],
+        l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1,
+        ux = (b[0] - a[0]) / l,
+        uz = (b[1] - a[1]) / l,
+        k = sh[i] ? 0 : d;
+      return [a[0] - uz * s * k, a[1] + ux * s * k, ux, uz];
+    }),
+    r = p.map((a, i) => {
+      const e = E[(i + n - 1) % n],
+        f = E[i],
+        c = e[2] * f[3] - e[3] * f[2];
+      if (Math.abs(c) < 0.15) return [f[0], f[1]];
+      const t = ((f[0] - e[0]) * f[3] - (f[1] - e[1]) * f[2]) / c,
+        q = [e[0] + e[2] * t, e[1] + e[3] * t];
+      return Math.hypot(q[0] - a[0], q[1] - a[1]) > d * 3.2 ? a.slice() : q;
+    });
+  r.push(r[0]);
+  return Math.abs(area(r)) > Math.abs(area(o)) * 0.45 &&
+    area(r) * area(o) > 0
+    ? r
+    : o;
+};
+const bbox = (o) => {
+    let a = 1e9,
+      b = -1e9,
+      c = 1e9,
+      d = -1e9;
+    for (const q of o) {
+      a = Math.min(a, q[0]);
+      b = Math.max(b, q[0]);
+      c = Math.min(c, q[1]);
+      d = Math.max(d, q[1]);
+    }
+    return [a, b, c, d];
+  },
+  LS = fs.existsSync("data/raw/lidar")
+    ? lidar(X, Z, [OX, OX + W * C * K, -9900, 9900])
+    : [],
+  LF = [],
+  lst = { kusy: LS.length, domy: 0, vlastne: 0, len_vyska: 0, nove: 0 };
+{
+  const G_ = new Map(),
+    ck = (x, z) => Math.floor(x / 40) * 4096 + Math.floor(z / 40);
+  for (const b of [...raw, ...parts]) {
+    const [x0, x1, z0, z1] = bbox(b.o);
+    for (let i = Math.floor(x0 / 40); i <= Math.floor(x1 / 40); i++)
+      for (let j = Math.floor(z0 / 40); j <= Math.floor(z1 / 40); j++) {
+        const k = i * 4096 + j;
+        G_.has(k) ? G_.get(k).push(b) : G_.set(k, [b]);
+      }
+  }
+  const near = (x, z) => G_.get(ck(x, z)) || [];
+  for (const l of LS) {
+    const [b, f] = owner(l, near, inside);
+    if (b && f > 0.3) (b.l ||= []).push(l);
+    else if (!b || f < 0.06) LF.push(l);
+  }
+}
 const outB = [];
 let nParts = 0,
   skipped = 0;
-function emit(b, parent) {
+function emit(b, parent, L) {
   const t = b.t,
     pt_ = parent?.t || {},
     kind =
@@ -1590,7 +2070,12 @@ function emit(b, parent) {
     rnd = hash(b.id | 0),
     A = parent ? parent.A : b.A;
   let lv = numv(t["building:levels"]),
-    h = numv(t.height);
+    h = L ? 0 : numv(t.height);
+  const hsL = L && L.o.map((q) => hAt(q[0], q[1])),
+    loL = L && Math.min(...hsL),
+    yL = L && loL * 0.4 + Math.max(...hsL) * 0.6,
+    HL = L ? Math.max(2.1, L.h - (yL - loL)) : 0,
+    rcM = L ? L.rc : roofCol(b.o);
   const minh = numv(t.min_height) || numv(t["building:min_level"]) * 3,
     k = Math.round(gj(b.cz)) * W + Math.round(gi(b.cx)),
     m = M[k];
@@ -1609,7 +2094,15 @@ function emit(b, parent) {
           ? BT.canopy
           : /garage|shed|hut|service|farm_aux/.test(kind)
             ? BT.shed
-            : /apartments|dormitory/.test(kind) || (lv >= 4 && !pub)
+            : /apartments|dormitory/.test(kind) ||
+                (lv >= 4 && !pub) ||
+                (L &&
+                  L.top > 11 &&
+                  L.flat > 0.6 &&
+                  A > 150 &&
+                  !pub &&
+                  /^(yes|residential|house|)$/.test(kind) &&
+                  m !== 6)
               ? BT.block
               : /industrial|warehouse|greenhouse|hangar/.test(kind)
                 ? BT.industry
@@ -1631,10 +2124,34 @@ function emit(b, parent) {
             : A < 800
               ? BT.public
               : BT.shop;
+  if (LOOK[b.id]?.ty) ty = LOOK[b.id].ty;
   if (!lv && !h) lv = !parent ? 0 : numv(pt_["building:levels"]);
   if (!lv && !h && parent) h = numv(pt_.height);
   const flatType = [1, 0, 1, 1, 1, 0, 0, 0, 1, 0][ty];
   let rs = rsOf(t["roof:shape"]);
+  if (L) {
+    const nc = L.o.length - 1,
+      red = rcM ? rcM[1] : 0;
+    rs = L.rs
+      ? L.rs === "pyramidal" && nc > 5
+        ? 3
+        : rsOf(L.rs)
+      : rs === 1
+        ? 1
+        : L.A < 16 || HL < 3
+          ? 1
+          : ty === 4 || ty === 3 || (L.A > 420 && ty !== 5)
+            ? 1
+            : L.A < 45
+              ? red > 0.22
+                ? 2
+                : 1
+              : ty === 2 && red < 0.3
+                ? 1
+                : nc > 6 || ty === 9
+                  ? 3
+                  : 2;
+  }
   if (!rs)
     rs = parent
       ? ty === 6
@@ -1655,38 +2172,111 @@ function emit(b, parent) {
               : 3;
   let wall;
   const rhTag = numv(t["roof:height"]) || numv(t["roof:levels"]) * 2.6;
-  if (!lv && !h)
+  let rhL = 0;
+  if (L) {
+    if (rs > 1) {
+      const w = Math.min(L.bw, 14);
+      // laser meria od kraja obrysu, kam presahuje aj stena: sklon sa vrati do rozsahu skutocnych krovov
+      const hw = L.ro && L.o.length < 7 ? L.A / w / 2 : w / 2,
+        S = L.rh / hw;
+      rhL = Math.min(
+        rs === 5
+          ? L.rh
+            ? Math.min(L.rh * 0.6, w * 0.3)
+            : w * 0.14
+          : hw *
+              (L.rh
+                ? Math.max(0.25, Math.min(0.95, 0.22 + 0.42 * S))
+                : rs === 3
+                  ? 0.6
+                  : 0.72),
+        Math.max(0.5, HL - (ty === 0 ? 1.9 : 2.6)),
+      );
+    }
+    wall = HL - rhL;
+  } else if (!lv && !h)
     wall = [2.5, rnd < 0.55 ? 3.4 : 5.9, 12, 4.6, 6.5, 8.5, 14, 7.2, 3, 6.4][
       ty
     ];
   else if (h)
     wall = Math.max(0.6, h - (rs > 1 ? rhTag || Math.min(h * 0.35, 4) : 0));
   else wall = lv * (ty === 2 ? 2.85 : 3.05) + (ty === 1 ? 0.5 : 0.6);
-  const rh = rs > 1 ? rhTag || 0 : 0;
-  const rec = (o, inn, mn, y, r) =>
+  let rh = L ? rhL : rs > 1 ? rhTag || 0 : 0;
+  const lk = LOOK[b.id];
+  if (lk) {
+    if (lk.rs != null && (!L || L.first)) rs = lk.rs;
+    if (lk.h && !(lk.f1 && L && !L.first)) wall = lk.h;
+    if (lk.rh != null && !(lk.f1 && L && !L.first)) rh = lk.rh;
+    if (lk.ty2 && L && !L.first) ty = lk.ty2;
+  }
+  let yF = null,
+    mF = minh;
+  if (lk?.top) {
+    const hs = b.o.map((q) => hAt(q[0], q[1]));
+    yF = +(Math.min(...hs) * 0.4 + Math.max(...hs) * 0.6).toFixed(2);
+    wall = lk.top - yF;
+    mF = lk.min ? lk.min - yF : 0;
+  }
+  const tw = lk?.tw && [0, 0, ...lk.tw];
+  if (tw) {
+    // os veze je rovnobezna s najblizsou dlhou stenou
+    const o = b.o.slice(0, -1);
+    tw[2] += o.reduce((s, q) => s + q[0], 0) / o.length;
+    tw[3] += o.reduce((s, q) => s + q[1], 0) / o.length;
+    let B = 0,
+      a = 0;
+    for (let i = 1; i < b.o.length; i++) {
+      const dx = b.o[i][0] - b.o[i - 1][0],
+        dz = b.o[i][1] - b.o[i - 1][1],
+        l = Math.hypot(dx, dz),
+        d = Math.hypot(b.o[i][0] - tw[2], b.o[i][1] - tw[3]);
+      if (l / (4 + d) > B) {
+        B = l / (4 + d);
+        a = Math.atan2(dz, dx);
+      }
+    }
+    while (tw.length < 10) tw.push(0);
+    tw.push(a);
+    for (const i of [2, 3, 10]) tw[i] = +tw[i].toFixed(3);
+  }
+  const rec = (o, inn, mn, y, r) => {
+    const ur = URAD[b.id] || URAD[parent?.id];
+    if (ur) (ur.o ||= []).push(o);
     outB.push({
       t: ty,
       h: +wall.toFixed(1),
       m: +mn.toFixed(1),
       rs: r ?? rs,
       rh: +rh.toFixed(1),
-      c: t["building:colour"] || pt_["building:colour"] || 0,
-      rc: t["roof:colour"] || pt_["roof:colour"] || 0,
-      n: str(t.name || ""),
+      c: lk?.c || t["building:colour"] || pt_["building:colour"] || 0,
+      rc: lk?.rc
+        ? lk.rc
+        : L
+        ? rcM?.[0] || 0
+        : t["roof:colour"] || pt_["roof:colour"] || rcM?.[0] || 0,
+      n: str(!L || L.first ? t.name || "" : ""),
       s: Math.floor(rnd * 65535),
-      y,
+      y: y ?? yF ?? lk?.y ?? (L ? +yL.toFixed(2) : y),
+      x: [
+        (L && r == null && o === b.o ? L.ro : 0) | (!L || L.first ? 2 : 0),
+        lk?.sh ? lk.sh : L && r == null && o === b.o ? shMask(L, o) : lk?.top ? castleMask(o, lk.top) : 0,
+        b.f ?? 0,
+        lk?.st || (ty === 5 && parent ? 1 : 0),
+        ...(lk?.g || tw || []),
+      ],
       p: [o, ...inn].map((r) => {
         const q = r.slice(0, -1);
         if (area(r) < 0 !== (r !== o)) q.reverse();
         return q.flatMap((v) => [Math.round(v[0] * 20), Math.round(v[1] * 20)]);
       }),
     });
+  };
   const cut =
     ty === 8 || minh >= 3
       ? null
       : freeHouse(b.o, b.id, ty === 6, wall >= 6.2, t.name || "");
   if (!cut) {
-    rec(b.o, b.inn, minh);
+    rec(b.o, b.inn, mF);
     if (minh < 2)
       fill([b.o], (kk) => {
         M[kk] = 8;
@@ -1697,7 +2287,7 @@ function emit(b, parent) {
     base = +(Math.min(...hs) * 0.4 + Math.max(...hs) * 0.6).toFixed(2);
   for (const p of cut.P) {
     const o = [...p, p[0]];
-    rec(o, [], 0, base);
+    rec(o, [], 0, base, lk?.top ? 1 : undefined);
     fill([o], (kk) => {
       M[kk] = 8;
     });
@@ -1714,7 +2304,138 @@ function emit(b, parent) {
       M[kk] = 7;
     });
   }
+  if (lk?.top) {
+    // zamocka brana: nad prejazdom jedna spolocna strecha
+    const m = wall;
+    wall += 0.3;
+    rec(b.o, b.inn, m, base);
+  }
 }
+// steny zamku, ku ktorym prilieha rovnako vysoka alebo vyssia cast: bez cimburia a okien
+const castleMask = (o, top) => {
+  const n = o.length - 1,
+    f = area(o) < 0;
+  let m = 0;
+  for (let i = 0; i < n && i < 30; i++) {
+    const a = o[i],
+      b = o[i + 1],
+      l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1,
+      nx = (b[1] - a[1]) / l,
+      nz = -(b[0] - a[0]) / l,
+      x = (a[0] + b[0]) / 2,
+      z = (a[1] + b[1]) / 2;
+    const hit = [0.7, -0.7].map((k) =>
+      parts.some(
+        (p) => LOOK[p.id]?.top >= top - 0.6 && !LOOK[p.id].min && p.o !== o && inside(p.o, x + nx * k, z + nz * k),
+      ),
+    );
+    if (hit[0] || hit[1]) m |= 1 << (f ? (2 * n - 2 - i) % n : i);
+  }
+  return m;
+};
+const shMask = (L, o) => {
+  const n = o.length - 1;
+  let m = 0;
+  for (let i = 0; i < n && i < 30; i++)
+    if (L.sh[i]) m |= 1 << (area(o) < 0 ? (2 * n - 2 - i) % n : i);
+  return m;
+};
+// smer k najblizsej ulici (0-255): tam patria dvere a brana
+const front = (x, z) => {
+  let B = null;
+  for (let i = -1; i < 2; i++)
+    for (let j = -1; j < 2; j++)
+      for (const q of roadsAt(x + i * RC, z + j * RC)) {
+        if (q.w.c > 9 || q.w.tu) continue;
+        const o = onSeg(q, x, z);
+        if (!B || o.d < B.d) B = o;
+      }
+  return B
+    ? 1 +
+        (Math.round(
+          ((Math.atan2(B.px - x, B.pz - z) + Math.PI * 2) / Math.PI / 2) * 254,
+        ) %
+          254)
+    : 0;
+};
+const width = (o) => {
+  let bl = 0,
+    ux = 1,
+    uz = 0;
+  for (let i = 1; i < o.length; i++) {
+    const dx = o[i][0] - o[i - 1][0],
+      dz = o[i][1] - o[i - 1][1],
+      l = Math.hypot(dx, dz);
+    if (l > bl) {
+      bl = l;
+      ux = dx / l;
+      uz = dz / l;
+    }
+  }
+  const a = o.map((q) => q[0] * ux + q[1] * uz),
+    b = o.map((q) => q[1] * ux - q[0] * uz);
+  return Math.min(
+    Math.max(...a) - Math.min(...a),
+    Math.max(...b) - Math.min(...b),
+  );
+};
+const piece = (b, l, o, sh, first, top, flat) => {
+  const L = {
+    ...l,
+    o,
+    sh,
+    first,
+    top,
+    flat,
+    bw: width(o),
+    ro: l.ro === "across" ? 1 : 0,
+    rc: roofCol(l.o),
+  };
+  emit({ ...b, o, inn: l.inn || [], cx: l.cx ?? b.cx, cz: l.cz ?? b.cz }, null, L);
+};
+function real(b) {
+  const l = b.l;
+  if (!l) return false;
+  lst.domy++;
+  l.sort((p, q) => q.A - p.A);
+  const S = l.reduce((s, q) => s + q.A, 0),
+    top = Math.max(...l.map((q) => q.h)),
+    flat = l.reduce((s, q) => s + (q.rs === "flat" ? q.A : 0), 0) / S,
+    small = l.length === 1 && b.A < 60;
+  const ty5 = /church|chapel|cathedral/.test(b.t.building || "") || b.t.amenity === "place_of_worship";
+  // obrysy z lasera sedia s podorysom: dom sa poskladá z jeho skutocnych striech
+  if (S > b.A * 0.72 && S < b.A * (small ? 2.6 : 1.9) && !ty5) {
+    lst.vlastne++;
+    l.forEach((q, i) =>
+      piece(b, q, inset(q.o, q.sh, q.A < 25 ? 0.22 : 0.45), q.sh, i === 0, top, flat),
+    );
+    return true;
+  }
+  if (ty5) return false;
+  lst.len_vyska++;
+  piece(b, { ...l[0], inn: b.inn, cx: b.cx, cz: b.cz, A: b.A }, b.o, [], true, top, flat);
+  return true;
+}
+// domy s presnym obrysom podla snimky a stavby, ktore v mape vobec nie su
+const put = (b, p) => {
+  b.o = [...p, p[0]];
+  b.inn = [];
+  b.cx = p.reduce((s, q) => s + q[0], 0) / p.length;
+  b.cz = p.reduce((s, q) => s + q[1], 0) / p.length;
+  b.A = Math.abs(area(b.o));
+  b.l = null;
+  return b;
+};
+for (const b of raw)
+  if (LOOK[b.id]?.o) put(b, LOOK[b.id].o);
+  else if (LOOK[b.id]?.solo) b.l = null;
+raw.push(
+  ...[[-1.8, 61, 0, 10], [-3, 61.6, 22, 32], [-1.65, 8.8, 0.15, 31.85], [30.4, 41, 4, 28], [52.4, 60.8, 4, 28]].map((q, i) => put({ id: -110 - i, t: { building: "yes" } }, SK(...q))),
+  put({ id: -101, t: { building: "yes" } }, [[1268.55, 6465.5], [1270.85, 6463.15], [1256.2, 6448.85], [1253.9, 6451.25]]),
+  put({ id: -103, t: { building: "yes" } }, [[1280.4, 6477.05], [1277.1, 6473.85], [1278.43, 6472.49], [1281.72, 6475.69]]),
+  put({ id: -102, t: { building: "shed" } }, [[2117, 7045.3], [2122.4, 7049.6], [2118.4, 7055], [2113.3, 7052]]),
+);
+for (const b of [...raw, ...parts]) b.f = front(b.cx, b.cz);
 for (const b of raw) {
   let x0 = 1e9,
     x1 = -1e9,
@@ -1726,11 +2447,21 @@ for (const b of raw) {
     z0 = Math.min(z0, q[1]);
     z1 = Math.max(z1, q[1]);
   }
-  const mine = [];
+  const mine = [],
+    own = LOOK[b.id]?.tw && LOOK[b.id];
+  if (own)
+    // kostol sa stavia vcelku podla tabulky, casti z mapy by sa s nim prekryvali
+    for (const p of parts)
+      if (p.cx > x0 - 2 && p.cx < x1 + 2 && p.cz > z0 - 2 && p.cz < z1 + 2) {
+        p.used = 1;
+        if (!own.keep?.includes(p.id)) continue;
+        const o = p.o.map((q) => [p.cx + (q[0] - p.cx) * 1.016, p.cz + (q[1] - p.cz) * 1.03]);
+        emit({ ...p, o }, b);
+      }
   for (let i = Math.floor(x0 / 100); i <= Math.floor(x1 / 100); i++)
     for (let j = Math.floor(z0 / 100); j <= Math.floor(z1 / 100); j++)
       for (const p of bg.get(i + "," + j) || [])
-        if (!p.used && inside(b.o, p.cx, p.cz)) mine.push(p);
+        if (!p.used && inside(b.o, p.cx, p.cz)) LOOK[b.id]?.solo ? (p.used = 1) : mine.push(p);
   if (mine.length && mine.reduce((s, p) => s + p.A, 0) > b.A * 0.4) {
     skipped++;
     for (const p of mine) {
@@ -1738,8 +2469,42 @@ for (const b of raw) {
       emit(p, b);
       nParts++;
     }
-  } else emit(b, null);
+  } else if (!real(b)) emit(b, null);
 }
+// stavby, ktore v mape chybaju (garaze, kolne, novsie domy), ale laser aj snimka ich vidia
+for (const l of LF) {
+  if (l.A < 9 || l.h < 2 || l.h > 30) continue;
+  if (l.cx > 1242 && l.cx < 1282 && l.cz > 6446 && l.cz < 6489) continue; // obchod v Cigli je uz postaveny vcelku
+  if (VOID.some((o) => inside([...o, o[0]], l.cx, l.cz))) continue;
+  if (l.cx > 2050 && l.cx < 2280 && l.cz > 7025 && l.cz < 7180) continue; // luka v Cigli: len skutocne dva domy
+  const c = roofCol(l.o);
+  if (!c || c[2] > 0.3) continue;
+  const k = Math.round(gj(l.cz)) * W + Math.round(gi(l.cx));
+  if (M[k] === 7 || M[k] === 4 || M[k] === 8) continue;
+  if (M[k] === 3 && l.A < 40) continue;
+  if (roadsAt(l.cx, l.cz).some((q) => q.w.c <= 9 && onSeg(q, l.cx, l.cz).d < q.w.w / 2 + 1.2)) continue;
+  lst.nove++;
+  const o = inset(l.o, l.sh, l.A < 25 ? 0.22 : 0.4);
+  piece(
+    {
+      id: l.id,
+      t: { building: l.A < 42 || l.h < 3.6 ? "shed" : "yes" },
+      o,
+      inn: [],
+      A: l.A,
+      cx: l.cx,
+      cz: l.cz,
+      f: front(l.cx, l.cz),
+    },
+    l,
+    o,
+    l.sh,
+    true,
+    l.h,
+    l.rs === "flat" ? 1 : 0,
+  );
+}
+log("strechy z lasera", JSON.stringify(lst));
 for (const p of parts)
   if (!p.used) {
     emit(p, null);
@@ -1774,17 +2539,93 @@ const nodes = (k) =>
   rawRoads
     .filter((e) => e.type === "node" && e.tags.highway === k)
     .flatMap((e) => [D1(X(e.lon)), D1(Z(e.lat))]);
+// zelen z leteckej snimky: 1 rastlina, 0 dlazba/asfalt/strecha, -1 bez snimky
+const GR = fs.readFileSync("public/world/green.bin"),
+  GN = GR.readInt32LE(0),
+  GT = new Map(
+    Array.from({ length: GN }, (_, i) => [
+      GR.readInt32LE(4 + i * 8) + "_" + GR.readInt32LE(8 + i * 8),
+      4 + GN * 8 + i * 512,
+    ]),
+  ),
+  px18 = (x, z) => [
+    ((x / K + MX0) / (2 * Math.PI * 6378137) + 0.5) * 262144,
+    (0.5 - (-z / K + MY0) / (2 * Math.PI * 6378137)) * 262144,
+  ],
+  green = (x, z) => {
+    const [a, b] = px18(x, z),
+      o = GT.get(Math.floor(a) + "_" + Math.floor(b));
+    if (o == null) return -1;
+    const i = Math.floor((a % 1) * 64),
+      j = Math.floor((b % 1) * 64);
+    return (GR[o + ((j * 64 + i) >> 3)] >> (i & 7)) & 1;
+  },
+  greens = (x, z) => {
+    let n = 0;
+    for (let i = -1; i < 2; i++)
+      for (let j = -1; j < 2; j++) n += green(x + i * 1.6, z + j * 1.6) ? 1 : 0;
+    return n;
+  },
+  tst = { ok: 0, posun: 0, dlazba: 0 };
+// strom nesmie stat na ceste, chodniku ani na dlazbe: posunie sa na najblizsiu zelen, inak sa vynecha
+const treeAt = (x, z) => {
+  for (let r = 0; r <= 5; r += 1)
+    for (let a = 0; a < (r ? 12 : 1); a++) {
+      const q = offRoad(
+        x + Math.cos(a * 0.5236) * r,
+        z + Math.sin(a * 0.5236) * r,
+        0.8,
+        14,
+      );
+      if (!q || greens(q[0], q[1]) < 7) continue;
+      if (Math.hypot(q[0] - x, q[1] - z) > 6) continue;
+      tst[r ? "posun" : "ok"]++;
+      return q;
+    }
+  tst.dlazba++;
+  return null;
+};
 const trees = misc
   .filter((e) => e.type === "node" && e.tags.natural === "tree")
   .flatMap((e) => {
-    const q = offRoad(X(e.lon), Z(e.lat), 0.9);
+    const q = treeAt(X(e.lon), Z(e.lat));
     return q ? q.map(D1) : [];
   });
 for (const r of treeRows)
   for (const s of resample(r, 8)) {
-    const q = offRoad(s[0], s[1], 0.9);
+    const q = treeAt(s[0], s[1]);
     if (q) trees.push(D1(q[0]), D1(q[1]));
   }
+{
+  // hradny kopec v Bojniciach je v skutocnosti cely zarasteny
+  const C = parts.filter((p) => LOOK[p.id]?.top && !LOOK[p.id].min),
+    got = [];
+  let sd = 77;
+  const rnd = () => ((sd = (sd * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 4000 && got.length < 74; i++) {
+    const x = castleX - 62 + rnd() * 124,
+      z = castleZ - 62 + rnd() * 124;
+    let d = 99;
+    for (const p of C) {
+      if (inside(p.o, x, z)) d = 0;
+      for (let k = 1; k < p.o.length && d; k++) {
+        const [a, b] = p.o[k - 1],
+          [c, e] = p.o[k],
+          l = (c - a) ** 2 + (e - b) ** 2 || 1,
+          t = Math.max(0, Math.min(1, ((x - a) * (c - a) + (z - b) * (e - b)) / l));
+        d = Math.min(d, Math.hypot(x - a - (c - a) * t, z - b - (e - b) * t));
+      }
+    }
+    if (d < 3.6 || d > 17 || hAt(x, z) < 300.6 || hAt(x, z) > 312) continue;
+    const q = offRoad(x, z, 1.2, 14);
+    if (!q || Math.hypot(q[0] - x, q[1] - z) > 0.1) continue;
+    if (got.some((g) => Math.hypot(g[0] - x, g[1] - z) < 4.6)) continue;
+    got.push([x, z]);
+    trees.push(D1(x), D1(z));
+  }
+  log("hradny kopec", got.length, "stromov");
+}
+log("stromy", trees.length / 2, JSON.stringify(tst));
 const pois = misc
   .filter(
     (e) =>
@@ -1798,7 +2639,7 @@ const pois = misc
         : e.geometry?.[0] || e.members?.find((m) => m.geometry)?.geometry?.[0];
     return (
       g && {
-        n: e.tags.name,
+        n: /jednota/i.test(e.tags.name || "") ? "Jednotka" : e.tags.name === "Pizzeria Šenk" ? "Pizzeria Šenček" : e.tags.name,
         k: e.tags.tourism || e.tags.historic || e.tags.amenity || e.tags.shop,
         x: D1(X(g.lon)),
         z: D1(Z(g.lat)),
@@ -1815,7 +2656,9 @@ const fences = misc
   )
   .map((e) => ({
     k:
-      e.tags.barrier === "hedge"
+      MESH.has(e.id)
+        ? 5
+        : e.tags.barrier === "hedge" || e.tags.fence_type === "hedge"
         ? 2
         : e.tags.barrier === "retaining_wall"
           ? 4
@@ -1823,7 +2666,14 @@ const fences = misc
             ? 1
             : e.tags.barrier === "guard_rail"
               ? 3
-              : 0,
+              : /railing|bars|pole|metal/.test(e.tags.fence_type || "")
+                ? 6
+                : /chain|wire|electric/.test(e.tags.fence_type || "") ||
+                    (!e.tags.fence_type && hash(e.id | 0) < 0.6)
+                  ? 5
+                  : /concrete/.test(e.tags.fence_type || "")
+                    ? 1
+                    : 0,
     h: numv(e.tags.height) || (e.tags.barrier === "city_wall" ? 5 : 1.5),
     p: e.geometry.map(pt),
   }))
@@ -1833,7 +2683,130 @@ const fences = misc
     ...f,
     p: f.p.flatMap((q) => [+q[0].toFixed(2), +q[1].toFixed(2)]),
   }));
+// ploty a brany podla skutocnosti na konci Cigla: 8 pieskovcove stlpy s kovanim, 9 kovana brana, 10 omietnuty mur, 11 tehlovy mur, 12 plna tmava brana, 13 tuje, 14 kamenne stlpiky s doskami, 15 doskova brana, 16 betonove panely, 17 rurkove zabradlie
+const mine = [
+  { k: 8, h: 1.5, p: [2053, 7037.6, 2071.3, 7048.1, 2088.4, 7055.9] },
+  { k: 9, h: 1.6, p: [2089.6, 7056.6, 2095, 7059.2] },
+  { k: 8, h: 1.5, p: [2095.4, 7059.3, 2103.4, 7063.2] },
+  { k: 10, h: 1.65, p: [2078.4, 7042.6, 2091.5, 7048.9, 2104.8, 7055.4] },
+  { k: 13, h: 1.2, p: [2080.5, 7041.6, 2091.8, 7047.1] },
+  // betonovy plot v strede tocne pod zltym domom
+  { k: 16, h: 1.8, p: [2055.5, 7030.3, 2062.8, 7034.2, 2071.6, 7039.1, 2080.3, 7022.3] },
+  // dom 415: stlpiky z lomoveho kamena, tmave dosky, brana a branka
+  { k: 14, h: 1.6, p: [2105.4, 7055.9, 2110.5, 7058.4] },
+  { k: 15, h: 1.7, p: [2110.5, 7058.4, 2113.7, 7059.95] },
+  { k: 15, h: 1.7, p: [2113.7, 7059.95, 2114.8, 7060.45] },
+  { k: 14, h: 1.6, p: [2114.8, 7060.45, 2126.9, 7066.3, 2138, 7054.6, 2147, 7045.3] },
+  // rurkove zabradlie nad potokom popri hlavnej ceste, po oboch stranach mosta pri obchode
+  { k: 17, h: 1.05, p: [1341.5, 6483.6, 1322.6, 6479.1, 1311.8, 6474.9, 1302.9, 6471.4, 1293.9, 6466.5] },
+  { k: 17, h: 1.05, p: [1348.1, 6485.3, 1362, 6489.2] },
+  { k: 11, h: 1.75, p: [2189.2, 7067.6, 2170.4, 7097.2] },
+  { k: 12, h: 1.8, p: [2170, 7097.9, 2165.8, 7103.1] },
+  { k: 11, h: 1.75, p: [2165.4, 7103.7, 2162.9, 7108.7, 2180.7, 7122.7, 2226, 7120.5, 2240.2, 7103] },
+];
+{
+  // povodne ploty z mapy, ktore by stali hned vedla tych skutocnych, sa vynechaju
+  const S = mine.flatMap((f) =>
+      Array.from({ length: f.p.length / 2 - 1 }, (_, i) => f.p.slice(i * 2, i * 2 + 4)),
+    ),
+    nearMine = (x, z) =>
+      S.some(([a, b, c, d]) => {
+        const l = (c - a) ** 2 + (d - b) ** 2,
+          t = Math.min(1, Math.max(0, ((x - a) * (c - a) + (z - b) * (d - b)) / l));
+        return Math.hypot(x - a - (c - a) * t, z - b - (d - b) * t) < 2.6;
+      });
+  for (let i = fences.length - 1; i >= 0; i--) {
+    const f = fences[i];
+    if (f.p[0] < 2000 || f.p[0] > 2300 || f.p[1] < 6990 || f.p[1] > 7200) continue;
+    const out = [];
+    let cur = [];
+    for (let q = 0; q + 3 < f.p.length; q += 2) {
+      const [a, b, c, d] = f.p.slice(q, q + 4),
+        n = Math.max(1, Math.round(Math.hypot(c - a, d - b) / 1.5));
+      for (let k = 0; k <= n; k++) {
+        const x = a + ((c - a) * k) / n,
+          z = b + ((d - b) * k) / n;
+        if (nearMine(x, z)) {
+          if (cur.length > 2) out.push(cur);
+          cur = [];
+        } else cur.push(+x.toFixed(2), +z.toFixed(2));
+      }
+    }
+    if (cur.length > 2) out.push(cur);
+    fences.splice(i, 1, ...out.map((p) => ({ ...f, p })));
+  }
+}
+fences.push(...mine);
+// zaparkovane auta: x, z, smer, druh, farba
+const cars = [
+  [2087.6, 7066, 2.72, 1, 0x15171a],
+  [2092.4, 7069.4, 2.72, 1, 0xb9bdc1],
+  [2162.2, 7088.6, 0.35, 0, 0x27406e],
+  [1275.6, 6464.7, -2.343, 0, 0xb9bdc1],
+  [1279.4, 6467.2, -2.343, 1, 0x8d9296],
+];
 log("ploty", fences.length, JSON.stringify(fst));
+// strieska uradu stoji pri najdlhsej stene obratenej k ulici
+const offices = [];
+for (const b of raw) {
+  const u = URAD[b.id];
+  if (!u) continue;
+  const a = u[1] != null ? u[1] / 57.2958 : ((front(b.cx, b.cz) - 1) / 254) * Math.PI * 2,
+    dx = Math.sin(a),
+    dz = Math.cos(a),
+    s = area(b.o) < 0 ? -1 : 1;
+  let B = null,
+    m = 0;
+  for (let i = 1; i < b.o.length; i++) {
+    const [x0, z0] = b.o[i - 1],
+      [x1, z1] = b.o[i],
+      l = Math.hypot(x1 - x0, z1 - z0),
+      nx = (s * (z1 - z0)) / l,
+      nz = (-s * (x1 - x0)) / l,
+      k = (nx * dx + nz * dz) * Math.min(l, 14);
+    if (l > 3 && k > m) {
+      m = k;
+      B = [(x0 + x1) / 2, (z0 + z1) / 2, Math.atan2(nx, nz)];
+    }
+  }
+  if (!B) continue;
+  // stena, ktora sa naozaj kresli, moze byt inde ako obrys v mape: strieska ide pred najvysunutejsiu cast
+  const nx = Math.sin(B[2]),
+    nz = Math.cos(B[2]);
+  let far = -1e9;
+  for (const o of u.o || [b.o])
+    for (let i = 1; i < o.length; i++) {
+      const l = Math.hypot(o[i][0] - o[i - 1][0], o[i][1] - o[i - 1][1]);
+      for (let t = 0; t <= l; t += 0.2) {
+        const x = o[i - 1][0] + ((o[i][0] - o[i - 1][0]) * t) / l - B[0],
+          z = o[i - 1][1] + ((o[i][1] - o[i - 1][1]) * t) / l - B[1];
+        if (Math.abs(x * nz - z * nx) < 2.6) far = Math.max(far, x * nx + z * nz);
+      }
+    }
+  if (far < -20) far = 0;
+  offices.push([D1(B[0] + nx * far), D1(B[1] + nz * far), +B[2].toFixed(3), u[0]]);
+}
+log("urady", offices.length);
+// posledna kontrola: ziaden strom nesmie ostat na ceste ani chodniku zo susedneho policka mriezky a nesmie rast cez most
+const brW = ways.filter((w) => w.br && !w.tu);
+for (let i = trees.length - 2; i >= 0; i -= 2) {
+  const x = trees[i],
+    z = trees[i + 1];
+  let bad = false;
+  for (let a = -1; a < 2 && !bad; a++)
+    for (let b = -1; b < 2 && !bad; b++)
+      for (const q of roadsAt(x + a * 12, z + b * 12))
+        if (onSeg(q, x, z).d < q.w.w / 2 + 0.6 && !q.w.tu) bad = true;
+  for (const w of brW)
+    for (let k = 1; k < w.p.length && !bad; k++) {
+      const [ax, az] = w.p[k - 1],
+        dx = w.p[k][0] - ax,
+        dz = w.p[k][1] - az,
+        t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      if (Math.hypot(x - ax - dx * t, z - az - dz * t) < w.w / 2 + 1) bad = true;
+    }
+  if (bad) trees.splice(i, 2);
+}
 const lampP = nodes("street_lamp"),
   lampO = [];
 for (let i = 0; i < lampP.length; i += 2) {
@@ -2043,6 +3016,7 @@ const fenced = (x, z) => {
             W: w.w + 1.6,
             H: 0.85 + r * 0.35,
             t: 2,
+            rd: 1,
           });
         continue;
       }
@@ -2139,7 +3113,7 @@ for (const w of ways) {
       return v * v * (3 - 2 * v);
     },
     fl = (s) =>
-      y0 + (y1 - y0) * ea(s / len) - 1.1 * ea(Math.min(s, len - s) / 16);
+      y0 + (y1 - y0) * ea(s / len);
   const old = new Map(),
     S_ = new Map(),
     pre = new Set(),
@@ -2247,7 +3221,280 @@ for (const w of ways) {
     Math.max(...[...old].map(([k, [g]]) => g - G[k])).toFixed(1),
   );
 }
+// ---------- zarez pred tunelom: zvisle oporne mury namiesto travnatych svahov (kresli src/places.js), nad nimi rovny chodnik
+const cuts = [];
+for (const w of ways) {
+  if (!w.tn) continue;
+  for (const [n0, q0] of [[w.nd[0], w.p[0]], [w.nd.at(-1), w.p.at(-1)]]) {
+    let n = n0,
+      pr = w,
+      T = 0,
+      stop = 0;
+    const P = [q0.slice()];
+    while (!stop) {
+      const v = (byNode.get(n) || []).map((q) => q[0]).find((v) => v !== pr && !v.tn && !v.rail && v.c <= 5);
+      if (!v || (v.nd[0] !== n && v.nd.at(-1) !== n)) break;
+      const f = v.nd[0] === n,
+        nd = f ? v.nd : [...v.nd].reverse(),
+        p = f ? v.p : [...v.p].reverse();
+      for (let i = 1; i < p.length && !stop; i++) {
+        T += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
+        P.push(p[i].slice());
+        n = nd[i];
+        const o = (byNode.get(n) || []).filter((q) => q[0] !== v);
+        if (T > 115 || o.length > 1 || (o.length && (i < p.length - 1 || o[0][0].c > 5))) stop = 1;
+      }
+      pr = v;
+    }
+    const p = resample(P, 2),
+      L = cumul(p),
+      N = p.length,
+      Y = p.map((q) => hAt(...q)),
+      nr = p.map((_, i) => {
+        const a = p[Math.max(0, i - 2)],
+          b = p[Math.min(N - 1, i + 2)],
+          l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        return [-(b[1] - a[1]) / l, (b[0] - a[0]) / l];
+      }),
+      DW = (s) => w.w / 2 + 0.75 + 1.15 * Math.min(1, Math.max(0, s / 6)),
+      S = [1, -1].map((g) => {
+        const at = (d) => p.map((q, i) => hAt(q[0] + nr[i][0] * g * d, q[1] + nr[i][1] * g * d)),
+          a = at(8.5),
+          b = smooth(at(14.6), 4),
+          t = smooth(a.map((v, i) => Math.max(v, b[i] - 1)), 4);
+        let e = 0;
+        while (e < N - 1 && L[e] < T - 8 && t[e] - Y[e] > 0.55) e++;
+        return { g, t, b, e };
+      });
+    const B = new Map();
+    along(p, 15.6, (k, d, s, t, ov) => {
+      const q = B.get(k);
+      if (q && q[0] <= d) return;
+      const x = OX + (k % W) * CELL,
+        z = OZ + ((k / W) | 0) * CELL;
+      B.set(k, [d, s + t, s === 0 && ov < -0.01, (x - p[s][0]) * nr[s][0] + (z - p[s][1]) * nr[s][1] > 0 ? 0 : 1]);
+    });
+    for (const [k, [d, u, pre, sd]] of B) {
+      const c = S[sd],
+        i = Math.min(N - 2, Math.floor(u)),
+        f = u - i,
+        mix = (a) => a[i] + (a[i + 1] - a[i]) * f,
+        dw = DW(mix(L));
+      if (pre || u > c.e || d > dw + 9.7) continue;
+      G[k] = d <= dw + 4.35 ? mix(Y) : d < 8.5 ? mix(c.t) : mix(c.t) + ((mix(c.b) - mix(c.t)) * (d - 8.5)) / (dw + 0.7);
+      M[k] = 7;
+    }
+    for (const c of S)
+      if (c.e > 3)
+        cuts.push({
+          g: c.g,
+          p: p.slice(0, c.e + 1).flatMap((q, i) => [q[0], q[1], Y[i], DW(L[i]), c.t[i], c.b[i]].map((v) => +v.toFixed(2))),
+        });
+    log("zarez pred tunelom", S.map((c) => L[c.e].toFixed(0) + " m, mur do " + Math.max(...c.t.slice(0, c.e + 1).map((v, i) => v - Y[i])).toFixed(1)).join(" | "));
+  }
+}
+const inCut = (x, z, r) =>
+  cuts.some((c) => {
+    for (let i = 0; i < c.p.length; i += 6) if (Math.hypot(c.p[i] - x, c.p[i + 1] - z) < r) return 1;
+    return 0;
+  });
+for (let i = fences.length - 1; i >= 0; i--) {
+  const f = fences[i],
+    q = [];
+  if (f.k !== 1 && f.k !== 4) continue;
+  for (let j = 0; j + 1 < f.p.length; j += 2) if (!inCut(f.p[j], f.p[j + 1], 10.5)) q.push(f.p[j], f.p[j + 1]);
+  if (q.length < f.p.length) q.length > 3 ? (f.p = q) : fences.splice(i, 1);
+}
+// ---------- ihriska (stred, smer, dlzka, sirka) a mobiliar: lavicky, kose, kontajnery, stojany, pumpy, detske ihriska
+const SPORT = { soccer: 1, handball: 5, basketball: 2, tennis: 3, paddle_tennis: 3, volleyball: 4, beachvolleyball: 4, multi: 5 },
+  pitches = [],
+  objs = { bench: [], waste_basket: [], recycling: [], bicycle_parking: [], fuel: [], fountain: [], parcel_locker: [], playground: [], fitness: [] },
+  face = (x, z) => {
+    let B = null;
+    for (const q of roadsAt(x, z)) {
+      const o = onSeg(q, x, z);
+      if (!B || o.d < B.d) B = { ...o, w: q.w };
+    }
+    return B;
+  },
+  sq = new Set();
+for (const e of [...land, ...misc]) {
+  const t = e.tags || {},
+    lz = t.leisure;
+  if (sq.has(e.type + e.id)) continue;
+  if (lz === "pitch" || lz === "playground" || lz === "fitness_station") {
+    sq.add(e.type + e.id);
+    const g = e.geometry?.map(pt) || (e.type === "node" ? [pt(e)] : null);
+    if (!g) continue;
+    let R = null;
+    for (let i = 1; i < g.length; i++) {
+      const l = Math.hypot(g[i][0] - g[i - 1][0], g[i][1] - g[i - 1][1]);
+      if (l < 1) continue;
+      const ux = (g[i][0] - g[i - 1][0]) / l,
+        uz = (g[i][1] - g[i - 1][1]) / l,
+        a = g.map((q) => q[0] * ux + q[1] * uz),
+        b = g.map((q) => q[1] * ux - q[0] * uz),
+        [a0, a1, b0, b1] = [Math.min(...a), Math.max(...a), Math.min(...b), Math.max(...b)],
+        A = (a1 - a0) * (b1 - b0);
+      if (!R || A < R.A) {
+        const ca = (a0 + a1) / 2,
+          cb = (b0 + b1) / 2,
+          lg = a1 - a0 >= b1 - b0;
+        // smer dlhsej osi: (sin a, cos a)
+        R = { A, x: ca * ux - cb * uz, z: ca * uz + cb * ux, a: lg ? Math.atan2(ux, uz) : Math.atan2(-uz, ux), L: Math.max(a1 - a0, b1 - b0), W: Math.min(a1 - a0, b1 - b0) };
+      }
+    }
+    if (lz === "pitch") {
+      const sp = (t.sport || "").split(";"),
+        k = sp.length > 1 ? 5 : t.sport ? SPORT[sp[0]] : 5;
+      // len obdlznikove plochy rozumnej velkosti; nepravidelny obrys sa nekresli
+      if (k && R && R.W > 6 && R.L > 11 && R.A < 13000 && Math.abs(area(g)) > R.A * 0.78) pitches.push([k, D1(R.x), D1(R.z), +R.a.toFixed(3), D1(R.L), D1(R.W), /asphalt|concrete|tartan|acrylic/.test(t.surface || "") ? 1 : 0]);
+    } else {
+      const [x, z] = R ? [R.x, R.z] : g[0];
+      objs[lz === "playground" ? "playground" : "fitness"].push(D1(x), D1(z), R ? +R.a.toFixed(2) : 0);
+    }
+  } else if (e.type === "node" && objs[t.amenity]) {
+    sq.add(e.type + e.id);
+    let [x, z] = pt(e);
+    const f = face(x, z),
+      k = t.amenity;
+    if (PLAZA.some((o) => inside([...o, o[0]], x, z)) && k !== "fountain") continue;
+    if (f && f.d < f.w.w / 2 + 0.5 && k !== "fountain" && k !== "fuel") {
+      // stoji na chodniku: odsun k okraju
+      const l = Math.hypot(x - f.px, z - f.pz) || 1,
+        m = f.w.w / 2 + 0.55;
+      if (f.d < 0.05) continue;
+      x = f.px + ((x - f.px) / l) * m;
+      z = f.pz + ((z - f.pz) / l) * m;
+    }
+    objs[k].push(D1(x), D1(z), f ? +Math.atan2(f.px - x, f.pz - z).toFixed(2) : 0);
+  }
+}
+log("ihriska", pitches.length, "mobiliar", JSON.stringify(Object.fromEntries(Object.entries(objs).map(([k, v]) => [k, v.length / 3]))));
+// ---------- parkoviska: obrys s povrchom a jednotlive miesta na statie (pozdlz uliciek medzi autami a pozdlz okrajov)
+const parks = [[0, ...PLAZA[0].flat()], [1, ...PLAZA[2].flat()]],
+  bays = [];
+{
+  const C = 16,
+    kk = (a, c) => a * 100003 + c,
+    OB = new Map(),
+    BY = new Map(),
+    put = (m, x0, z0, x1, z1, v) => {
+      for (let a = Math.floor(x0 / C); a <= Math.floor(x1 / C); a++)
+        for (let c = Math.floor(z0 / C); c <= Math.floor(z1 / C); c++) {
+          const k = kk(a, c);
+          m.has(k) ? m.get(k).push(v) : m.set(k, [v]);
+        }
+    },
+    get = (m, x, z) => m.get(kk(Math.floor(x / C), Math.floor(z / C))) || [];
+  for (const q of outB) {
+    if (q.m > 2.2) continue;
+    const r = [];
+    for (let i = 0; i < q.p[0].length; i += 2) r.push([q.p[0][i] / 20, q.p[0][i + 1] / 20]);
+    const xs = r.map((v) => v[0]),
+      zs = r.map((v) => v[1]);
+    put(OB, Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs), r);
+  }
+  const PT = [];
+  for (let i = 0; i < trees.length; i += 2) PT.push([trees[i], trees[i + 1], 1.5]);
+  for (const c of cars) PT.push([c[0], c[1], 2.6]);
+  for (const k of ["recycling", "parcel_locker", "waste_basket", "bench", "bicycle_parking", "fuel"]) for (let i = 0; i < objs[k].length; i += 3) PT.push([objs[k][i], objs[k][i + 1], k === "recycling" ? 3 : k === "fuel" ? 6 : 1.4]);
+  const TR = new Map();
+  for (const p of PT) put(TR, p[0] - 6, p[1] - 6, p[0] + 6, p[1] + 6, p);
+  const pts = (x, z, a, hl, hw) => {
+      const s = Math.sin(a),
+        c = Math.cos(a);
+      return [-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => [x + s * hl * i + c * hw * j, z + c * hl * i - s * hw * j]));
+    },
+    isIn = (b, x, z, e) => {
+      const dx = x - b[0],
+        dz = z - b[1],
+        s = Math.sin(b[2]),
+        c = Math.cos(b[2]);
+      return Math.abs(dx * s + dz * c) < (b[3] ? 2.8 : 2.45) - e && Math.abs(dx * c - dz * s) < (b[3] ? 1.05 : 1.25) - e;
+    };
+  let nl = 0;
+  for (const e of land) {
+    const t = e.tags || {};
+    if (t.amenity !== "parking" || /underground|multi-storey|rooftop|sheds|carports|garage_boxes/.test(t.parking || "")) continue;
+    const R = rings(e);
+    if (!R) continue;
+    for (const r of R.outer) {
+      const A = Math.abs(area(r));
+      if (A < 14 || PLAZA.some((o) => inside([...o, o[0]], r[0][0], r[0][1]))) continue;
+      const s = t.surface || "",
+        kd = /gravel|dirt|ground|compacted|unpaved|earth|pebble|grass$/.test(s) ? 2 : /paving|sett|cobble|paver/.test(s) ? 1 : 0,
+        g = r.at(-1)[0] === r[0][0] && r.at(-1)[1] === r[0][1] ? r.slice(0, -1) : r,
+        ed = g.map((p, i) => {
+          const q = g[(i + 1) % g.length],
+            l = Math.hypot(q[0] - p[0], q[1] - p[1]);
+          return { p, q, l, ux: (q[0] - p[0]) / l, uz: (q[1] - p[1]) / l };
+        }),
+        lg = ed.reduce((a, c) => (c.l > a.l ? c : a)),
+        ex = g.map((p) => p[0] * lg.ux + p[1] * lg.uz),
+        par = A / (Math.max(...ex) - Math.min(...ex)) < 3.8 ? 1 : 0,
+        off = par ? 1.05 : 2.55,
+        st = par ? 5.9 : 2.55,
+        cx = g.reduce((a, p) => a + p[0], 0) / g.length,
+        cz = g.reduce((a, p) => a + p[1], 0) / g.length;
+      parks.push([kd, ...g.flat().map(D1)]);
+      nl++;
+      const row = (x, z, ux, uz, l, nx, nz) => {
+        const n = Math.floor((l + 0.25) / st),
+          s0 = (l - n * st) / 2 + st / 2;
+        for (let i = 0; i < n; i++) {
+          const bx = x + ux * (s0 + i * st) + nx,
+            bz = z + uz * (s0 + i * st) + nz,
+            a = par ? Math.atan2(ux, uz) : Math.atan2(nx, nz),
+            B = [bx, bz, a, par],
+            foot = pts(bx, bz, a, 2.2, 0.82),
+            full = pts(bx, bz, a, par ? 2.7 : 2.4, par ? 0.95 : 1.15);
+          if (!foot.every(([u, v]) => inside(r, u, v))) continue;
+          if (foot.some(([u, v]) => roadsAt(u, v).some((q) => !q.w.tu && !q.w.br && onSeg(q, u, v).d < q.w.w / 2 - 0.05))) continue;
+          if (foot.some(([u, v]) => get(OB, u, v).some((o) => inside([...o, o[0]], u, v)))) continue;
+          if (get(TR, bx, bz).some((q) => Math.abs((q[0] - bx) * Math.sin(a) + (q[1] - bz) * Math.cos(a)) < 2.2 + q[2] * 0.6 && Math.abs((q[0] - bx) * Math.cos(a) - (q[1] - bz) * Math.sin(a)) < 0.6 + q[2])) continue;
+          if (get(BY, bx, bz).some((o) => full.some(([u, v]) => isIn(o, u, v, 0.08)) || pts(o[0], o[1], o[2], 2.4, 1.1).some(([u, v]) => isIn(B, u, v, 0.08)))) continue;
+          put(BY, bx - 3, bz - 3, bx + 3, bz + 3, B);
+          let q = a % (Math.PI * 2);
+          if (q < 0) q += Math.PI * 2;
+          bays.push(Math.round(bx * 10), Math.round(bz * 10), Math.round(q * 100) * 4 + (kd === 2 ? 2 : 0) + par);
+        }
+      };
+      if (!par) {
+        const seen = new Set(),
+          rad = Math.max(...g.map((p) => Math.hypot(p[0] - cx, p[1] - cz)));
+        for (let u = -rad; u <= rad; u += 6)
+          for (let v = -rad; v <= rad; v += 6)
+            for (const q of roadsAt(cx + u, cz + v)) {
+              if (seen.has(q) || q.w.w < 3.4 || q.w.c < 5 || q.w.tu || q.w.br || q.l < 3) continue;
+              seen.add(q);
+              if (![0.2, 0.5, 0.8].some((f) => inside(r, q.ax + q.ux * q.l * f, q.az + q.uz * q.l * f))) continue;
+              const o = q.w.w / 2 + 0.1 + off;
+              for (const sd of [-1, 1]) row(q.ax, q.az, q.ux, q.uz, q.l, -q.uz * o * sd, q.ux * o * sd);
+            }
+      }
+      for (const q of [...ed].sort((a, c) => c.l - a.l)) {
+        if (q.l < (par ? 5.6 : 2.3)) break;
+        const mx = (q.p[0] + q.q[0]) / 2 - q.uz * 0.4,
+          mz = (q.p[1] + q.q[1]) / 2 + q.ux * 0.4,
+          sd = inside(r, mx, mz) ? 1 : -1;
+        row(q.p[0], q.p[1], q.ux, q.uz, q.l, -q.uz * off * sd, q.ux * off * sd);
+      }
+    }
+  }
+  log("parkoviska", nl, "miest", bays.length / 3);
+}
 // ---------- zapis
+// subor moze na chvilu drzat antivirus alebo spustena hra
+const save = (f, d) => {
+  for (let i = 0; ; i++)
+    try {
+      return fs.writeFileSync(f, d);
+    } catch (e) {
+      if (i > 24) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    }
+};
 let lo = 1e9,
   hi = -1e9;
 for (const v of G) {
@@ -2258,7 +3505,7 @@ const BASE = Math.floor(lo) - 1,
   STEP = (hi - BASE + 1) / 65535,
   U = new Uint16Array(W * H);
 for (let k = 0; k < G.length; k++) U[k] = Math.round((G[k] - BASE) / STEP);
-fs.writeFileSync("public/world/heights.bin", U);
+save("public/world/heights.bin", U);
 const mW = (W - 1) / 2,
   mH = (H - 1) / 2,
   m2 = new Uint8Array(mW * mH);
@@ -2268,9 +3515,9 @@ for (let j = 0; j < mH; j++)
       a = [M[k], M[k + 1], M[k + W], M[k + W + 1]];
     m2[j * mW + i] = a.includes(8) ? 8 : a.includes(7) ? 7 : a[0];
   }
-fs.writeFileSync("public/world/mask.bin", m2);
+save("public/world/mask.bin", m2);
 const rnd20 = (v) => Math.round(v * 20);
-fs.writeFileSync(
+save(
   "public/world/world.json",
   JSON.stringify({
     lon0: LON0,
@@ -2298,9 +3545,15 @@ fs.writeFileSync(
     streams: outStreams,
     lifts: outLifts,
     tunnels: outTun,
+    cuts,
+    pitches,
+    objs,
+    parks,
+    bays,
     ponds: outPonds,
     fences,
-    ramps: ramps.map((q) => [
+    // skoky priamo na polnych cestach sa vyberaju dalej (ostatne tak ostanu na svojom mieste), ale do hry nejdu: na ceste len zbytocne odrazali
+    ramps: ramps.filter((q) => !q.rd).map((q) => [
       +q.x.toFixed(2),
       +q.z.toFixed(2),
       +q.a.toFixed(3),
@@ -2317,6 +3570,8 @@ fs.writeFileSync(
       .filter((e) => e.type === "way" && e.tags?.["piste:type"] && e.geometry)
       .map((e) => e.geometry.flatMap((g) => [D1(X(g.lon)), D1(Z(g.lat))])),
     trees,
+    cars,
+    offices,
     lamps: lampO,
     crossings: nodes("crossing"),
     stops: nodes("bus_stop"),
@@ -2344,7 +3599,7 @@ fs.writeFileSync(
     ]),
   }),
 );
-fs.writeFileSync(
+save(
   "public/world/buildings.json",
   JSON.stringify(
     outB.map((b) => [
@@ -2358,7 +3613,8 @@ fs.writeFileSync(
       b.n,
       b.s,
       b.p,
-      ...(b.y == null ? [] : [b.y]),
+      b.y ?? 0,
+      ...(b.x.some(Boolean) ? b.x : []),
     ]),
   ),
 );

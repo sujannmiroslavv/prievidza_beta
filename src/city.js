@@ -1,7 +1,8 @@
 // Sprava stvorcov s budovami okolo hraca.
 import * as THREE from "three";
 import { key } from "./world.js";
-const S = 384;
+// mensie stvorce: menej sa kresli mimo zaberu aj do tienov
+const S = 256;
 export class City {
   constructor(scene, w, q, mat) {
     this.w = w;
@@ -75,7 +76,8 @@ export class City {
     const o = [];
     for (const h of this.ch.values()) {
       const d = Math.max(0, Math.hypot(h.x - c.x, h.z - c.z) - S * 0.7);
-      const far = this.q.build * (h.big ? 4 : 1);
+      const far = this.q.build * (h.big ? 4 : 1),
+        near = h.big ? 1500 : this.q.bnear; // potialto ma kazdy dom vlastne okna, dvere a zlaby
       if (d > far * 1.15) {
         h.want = -1;
         if (h.mesh) this.free(h);
@@ -83,7 +85,7 @@ export class City {
       }
       if (d > far) continue;
       const lod =
-        d < (h.big ? 1500 : 420) || (h.lod === 0 && d < (h.big ? 1700 : 520))
+        d < near || (h.lod === 0 && d < near * 1.15 + 30)
           ? 0
           : 1;
       h.want = lod;

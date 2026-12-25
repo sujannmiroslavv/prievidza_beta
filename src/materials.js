@@ -65,7 +65,7 @@ export function patch(m, key, u, s) {
 export const TBN = `vec3 bump(vec3 N,vec2 uv,vec2 n){vec3 a=dFdx(vVP),b=dFdy(vVP);vec2 s=dFdx(uv),t=dFdy(uv);vec3 T=a*t.y-b*s.y,B=-a*t.x+b*s.x;float d=max(dot(T,T),dot(B,B));float k=d>0.?inversesqrt(d):0.;return normalize(T*k*n.x+B*k*n.y+N);}`;
 
 const SZ = 512,
-  NL = 16;
+  NL = 30;
 export function facades() {
   const mk = () => {
     const c = document.createElement("canvas");
@@ -160,6 +160,14 @@ export function facades() {
       i.onerror = () => r(null);
       i.src = `/tex/${n}.jpg`;
     });
+  // brizolit: hruba skrabana omietka so sludou
+  const briz = () => {
+    base("#dcd6c8", 0.85, 0.96);
+    noise(A, 16000, 0.17, 0.7);
+    noise(H, 14000, 0.5, 0.7);
+    A.fillStyle = "rgba(255,255,255,.5)";
+    for (let i = 0; i < 500; i++) A.fillRect(rnd() * SZ, rnd() * SZ, 1.5, 1.5);
+  };
   const L = [
     () => {
       base("#f4f2ee");
@@ -412,6 +420,186 @@ export function facades() {
       }
       noise(A, 2500, 0.1);
     },
+    // 16 moderne okno: antracitovy ram, bez sambrany
+    () => {
+      base("#f4f2ee");
+      noise(A, 1500, 0.04);
+      noise(H, 2500, 0.1);
+      win(0.24, 0.2, 0.52, 0.5, { fc: "#3b3e42", sc: "#8d9094" });
+    },
+    // 17 starsi dom: brizolit a hnede drevene okno so svetlym pasom
+    () => {
+      briz();
+      f(A, "#f6f2e8", 0.25, 0.19, 0.5, 0.54);
+      f(P, gray(0.35), 0.25, 0.19, 0.5, 0.54);
+      f(H, gray(0.62), 0.25, 0.19, 0.5, 0.54);
+      win(0.3, 0.24, 0.4, 0.44, { fc: "#6a4630", sc: "#9a948a", fr: 0.022 });
+    },
+    // 18 okno so stiahnutou roletou do polovice
+    () => {
+      base("#f4f2ee");
+      noise(A, 1500, 0.04);
+      noise(H, 2500, 0.1);
+      win(0.27, 0.22, 0.46, 0.47, { fc: "#f4f4f2" });
+      const h = 0.17;
+      f(A, "#dcd9d0", 0.285, 0.235, 0.43, h);
+      f(H, gray(0.5), 0.285, 0.235, 0.43, h);
+      f(W, "#000", 0.285, 0.235, 0.43, h);
+      f(R, gray(0.7), 0.285, 0.235, 0.43, h);
+      for (let i = 0; i < 8; i++) {
+        f(A, "rgba(0,0,0,.2)", 0.285, 0.235 + (i * h) / 8, 0.43, 0.004);
+        f(H, gray(0.35), 0.285, 0.235 + (i * h) / 8, 0.43, 0.005);
+      }
+    },
+    // 19 vchodove dvere
+    () => {
+      base("#f4f2ee");
+      noise(A, 1500, 0.04);
+      noise(H, 2500, 0.1);
+      f(A, "#e9e6de", 0.27, 0.22, 0.46, 0.78);
+      f(P, gray(0.2), 0.27, 0.22, 0.46, 0.78);
+      f(H, gray(0.62), 0.27, 0.22, 0.46, 0.78);
+      f(A, "#5d3f2c", 0.31, 0.26, 0.27, 0.74);
+      f(P, "#000", 0.31, 0.26, 0.38, 0.74);
+      f(H, gray(0.3), 0.31, 0.26, 0.38, 0.74);
+      f(R, gray(0.5), 0.31, 0.26, 0.38, 0.74);
+      for (const [x, y, w, h] of [
+        [0.345, 0.3, 0.2, 0.26],
+        [0.345, 0.62, 0.2, 0.3],
+      ]) {
+        f(A, "#4a3122", x, y, w, h);
+        f(H, gray(0.18), x, y, w, h);
+        f(A, "#6b4a35", x + 0.015, y + 0.015, w - 0.03, h - 0.03);
+      }
+      for (const [x, y, w, h] of [
+        [0.375, 0.325, 0.14, 0.2],
+        [0.6, 0.29, 0.08, 0.66],
+      ]) {
+        f(A, "#33424a", x, y, w, h);
+        f(W, "#fff", x, y, w, h);
+        f(R, gray(0.1), x, y, w, h);
+      }
+      f(A, "#d8d8d4", 0.555, 0.6, 0.012, 0.07);
+      f(H, gray(0.9), 0.555, 0.6, 0.012, 0.07);
+      f(A, "#e8e4d4", 0.755, 0.34, 0.04, 0.07);
+      f(H, gray(0.95), 0.755, 0.34, 0.04, 0.07);
+      f(P, "#000", 0.755, 0.34, 0.04, 0.07);
+      f(W, "#fff", 0.755, 0.34, 0.04, 0.07);
+    },
+    // 20 garazova brana v dome
+    () => {
+      base("#f4f2ee");
+      noise(A, 1500, 0.04);
+      noise(H, 2500, 0.1);
+      const x = 0.09,
+        y = 0.2,
+        w = 0.82,
+        h = 0.8;
+      f(A, "#8a5a3c", x, y, w, h);
+      f(P, "#000", x, y, w, h);
+      f(H, gray(0.28), x, y, w, h);
+      f(R, gray(0.55), x, y, w, h);
+      for (let i = 0; i < 5; i++)
+        for (let k = 0; k < 4; k++) {
+          const a = x + 0.015 + (k * (w - 0.02)) / 4,
+            b = y + 0.02 + (i * h) / 5;
+          f(H, gray(0.45), a, b, w / 4 - 0.025, h / 5 - 0.035);
+          f(A, "rgba(255,255,255,.07)", a, b, w / 4 - 0.025, h / 5 - 0.035);
+          f(A, "rgba(0,0,0,.3)", a, b + h / 5 - 0.035, w / 4 - 0.025, 0.007);
+        }
+      f(A, "#cfcac0", x - 0.02, y - 0.03, w + 0.04, 0.03);
+      f(H, gray(0.7), x - 0.02, y - 0.03, w + 0.04, 0.03);
+    },
+    // 21 balkonove dvere s oknom
+    () => {
+      base("#f4f2ee");
+      noise(A, 1500, 0.04);
+      noise(H, 2500, 0.1);
+      win(0.24, 0.2, 0.26, 0.8, { n: 1, sill: 0 });
+      win(0.5, 0.2, 0.28, 0.44, { n: 1 });
+    },
+    // 22 male okno (kupelna, spajza)
+    () => {
+      base("#f4f2ee");
+      noise(A, 1500, 0.04);
+      noise(H, 2500, 0.1);
+      win(0.39, 0.26, 0.22, 0.24, { n: 1, cur: 0 });
+    },
+    // 23 brizolit
+    () => briz(),
+    // 24 neomietnuta tehla
+    () => {
+      base("#b0714f", 0.25, 0.95);
+      for (let j = 0; j < 26; j++)
+        for (let i = -1; i < 10; i++) {
+          const v = 0.78 + rnd() * 0.42;
+          f(
+            A,
+            `rgb(${(178 * v) | 0},${(104 * v) | 0},${(70 * v) | 0})`,
+            (i + (j & 1) / 2) / 10 + 0.004,
+            j / 26 + 0.004,
+            0.092,
+            1 / 26 - 0.008,
+          );
+        }
+      for (let j = 0; j < 27; j++) {
+        f(A, "#b9b2a4", 0, j / 26 - 0.004, 1, 0.008);
+        f(H, gray(0.25), 0, j / 26 - 0.004, 1, 0.008);
+      }
+      noise(A, 2500, 0.1);
+    },
+    // 25 vchod do bytovky
+    () => {
+      base("#cfccc4", 0.4);
+      noise(A, 1500, 0.05);
+      win(0.08, 0.06, 0.84, 0.94, {
+        n: 3,
+        cur: 0,
+        sill: 0,
+        fr: 0.03,
+        fc: "#7b8084",
+      });
+      f(A, "#7b8084", 0.08, 0.3, 0.84, 0.025);
+      f(W, "#000", 0.08, 0.3, 0.84, 0.025);
+    },
+    // 26 solarny panel
+    () => {
+      base("#ffffff", 1, 0.2);
+      f(A, "#c9d2e6", 0, 0, 1, 1);
+      for (let i = 0; i < 7; i++) {
+        f(A, "rgba(255,255,255,.7)", i / 6 - 0.004, 0, 0.007, 1);
+        f(A, "rgba(255,255,255,.7)", 0, i / 6 - 0.003, 1, 0.006);
+      }
+      f(A, "#fff", 0, 0, 0.025, 1);
+      f(A, "#fff", 0, 0, 1, 0.02);
+    },
+    // 27 zateplena bytovka: siroke okno a uzke okno vedla
+    () => {
+      base("#f2f1ed");
+      noise(A, 900, 0.03);
+      f(A, "rgba(0,0,0,.07)", 0, 0, 1, 0.006);
+      win(0.1, 0.25, 0.44, 0.46, { n: 2, fc: "#f6f6f4", sc: "#d9d9d6" });
+      win(0.67, 0.25, 0.2, 0.46, { n: 1, fc: "#f6f6f4", sc: "#d9d9d6" });
+    },
+    // 28 stresne okno
+    () => {
+      base("#4a4d50", 0, 0.5);
+      win(0.07, 0.05, 0.86, 0.9, { n: 1, cur: 0, sill: 0, fc: "#5a5d60" });
+    },
+    // 29 hnede okno s otvorenymi okenicami
+    () => {
+      base("#f6f3ec");
+      noise(A, 1500, 0.04);
+      noise(H, 2500, 0.1);
+      for (const x of [0.13, 0.7]) {
+        f(A, "#6a3a22", x, 0.22, 0.17, 0.48);
+        f(P, "#000", x, 0.22, 0.17, 0.48);
+        f(H, gray(0.8), x, 0.22, 0.17, 0.48);
+        for (let i = 0; i < 9; i++)
+          f(A, "rgba(0,0,0,.35)", x + 0.02, 0.25 + i * 0.048, 0.13, 0.012);
+      }
+      win(0.31, 0.22, 0.38, 0.48, { fc: "#5b3420", sc: "#a5714f", cur: 0 });
+    },
   ];
   return img("clay_roof_tiles_02_Diffuse").then((roof) => {
     L.forEach((fn, l) => {
@@ -421,6 +609,19 @@ export function facades() {
         h = H.getImageData(0, 0, SZ, SZ).data,
         w = W.getImageData(0, 0, SZ, SZ).data,
         r = R.getImageData(0, 0, SZ, SZ).data;
+      if (l > 8 && l < 12) {
+        // stresne krytiny: neutralna siva so stalou svetlostou, farbu dava snimka
+        let m = 0;
+        for (let k = 0; k < a.length; k += 16)
+          m += ((a[k] + a[k + 1] + a[k + 2]) / 765) ** 2.2;
+        const q = ((0.5 * a.length) / 16 / m) ** (1 / 2.2);
+        for (let k = 0; k < a.length; k += 4) {
+          const g = (a[k] + a[k + 1] + a[k + 2]) / 3;
+          for (let c = 0; c < 3; c++)
+            a[k + c] = Math.min(255, (g + (a[k + c] - g) * 0.35) * q);
+          p[k] = 255;
+        }
+      }
       let o = l * SZ * SZ * 4;
       for (let y = 0; y < SZ; y++) {
         const sy = SZ - 1 - y,

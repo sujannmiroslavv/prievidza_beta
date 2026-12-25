@@ -93,15 +93,48 @@ export class GMap {
       c.stroke();
     });
   }
+  // kde na trase prave som: prejdena cast sa uz nekresli. Hlada sa len kusok dopredu, aby kruh alebo druhe kolo nepreskocili; pri navigacii sa po skratke najde aj vzdialenejsie miesto
+  done(R, x, z) {
+    const P = R.pts;
+    R.i ??= 0;
+    R.t ??= 0;
+    const find = (far, lim) => {
+      let s = 0,
+        B = null;
+      for (let i = R.i; i < P.length - 1 && s < far; i++) {
+        const ax = P[i][0],
+          az = P[i][1],
+          dx = P[i + 1][0] - ax,
+          dz = P[i + 1][1] - az,
+          l = dx * dx + dz * dz;
+        let t = l ? ((x - ax) * dx + (z - az) * dz) / l : 1;
+        t = Math.max(i === R.i ? R.t : 0, Math.min(1, t));
+        const d = Math.hypot(ax + dx * t - x, az + dz * t - z);
+        if (d < lim && (!B || d < B[0] - 0.01)) B = [d, i, t];
+        s += Math.sqrt(l);
+      }
+      return B;
+    };
+    const b = find(90, 22) || (this.wp && find(1e9, 14));
+    if (b) {
+      R.i = b[1];
+      R.t = b[2];
+    }
+    const a = P[R.i],
+      n = P[R.i + 1] || a;
+    return [a[0] + (n[0] - a[0]) * R.t, a[1] + (n[1] - a[1]) * R.t];
+  }
   marks(c, S, big) {
     const g = this.g;
     if (this.route) {
+      const me = g.pos(),
+        q = this.done(this.route, me.x, me.z);
       c.strokeStyle = "#2fb4ff";
       c.lineWidth = big ? 5 : 6;
       c.beginPath();
-      this.route.pts.forEach((p, i) =>
-        i ? c.lineTo(p[0] * S, p[1] * S) : c.moveTo(p[0] * S, p[1] * S),
-      );
+      c.moveTo(q[0] * S, q[1] * S);
+      for (let i = this.route.i + 1; i < this.route.pts.length; i++)
+        c.lineTo(this.route.pts[i][0] * S, this.route.pts[i][1] * S);
       c.stroke();
     }
     if (this.wp) {

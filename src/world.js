@@ -37,24 +37,34 @@ export class World {
         return r[t]();
       });
     let n = 0;
-    const tick = (p) => p.then((v) => (onp(++n / 4), v));
-    const [w, b, h, m] = await Promise.all([
+    const tick = (p) => p.then((v) => (onp(++n / 5), v));
+    const [w, b, h, m, gr] = await Promise.all([
       tick(g("world.json", "json")),
       tick(g("buildings.json", "json")),
       tick(g("heights.bin", "arrayBuffer")),
       tick(g("mask.bin", "arrayBuffer")),
+      tick(g("green.bin", "arrayBuffer")),
     ]);
     delete w.h;
     Object.assign(this, w);
     this.H = new Uint16Array(h);
     this.M = new Uint8Array(m);
+    const gi = new Int32Array(gr, 0, 1)[0],
+      gt = new Int32Array(gr, 4, gi * 2);
+    this.GB = new Uint8Array(gr, 4 + gi * 8);
+    this.GT = new Map();
+    for (let i = 0; i < gi; i++)
+      this.GT.set(gt[i * 2] * 262144 + gt[i * 2 + 1], i * 512);
     this.mw = (this.w - 1) / 2;
     this.base -= Y0;
     this.size = this.nx * this.s;
     this.mx0 = this.lon0 * RAD * RE;
     this.my0 = RE * Math.log(Math.tan(Math.PI / 4 + (this.lat0 * RAD) / 2));
+    this.initCuts();
+    this.initLids();
     this.initRoads();
     this.initBuildings(b);
+    this.bridgeRails();
     this.initFences();
     this.initRamps();
     return this;
@@ -98,6 +108,9 @@ export class World {
   }
   // povrch nad tunelom (mimo tunela null)
   roof(x, z) {
+    const c = this.cutTop(x, z);
+    if (c != null) return c;
+    if (this.before(x, z) > 0.1) return null;
     for (const t of this.tunnels) {
       const u = (x - this.ox) / this.cell - t.i,
         v = (z - this.oz) / this.cell - t.j,
@@ -124,10 +137,19 @@ export class World {
           : c + (hb - c) * (1 - a) + (hd - c) * (1 - b)) - Y0
       );
     }
+    // kusok medzi poslednou bunkou strechy a hranou portalu
+    for (const e of this.lids || []) {
+      const s = (x - e.x) * e.dx + (z - e.z) * e.dz,
+        o = (z - e.z) * e.dx - (x - e.x) * e.dz;
+      if (s < -3 || s > 0.1 || Math.abs(o) > e.w) continue;
+      return e.a + ((e.b - e.a) * (o + e.w)) / (2 * e.w);
+    }
     return null;
   }
   // vyska pre cesty, ktore lezia nad tunelom alebo na jeho kraji
   lay(x, z) {
+    const e = this.cutTop(x, z);
+    if (e != null) return e;
     for (const t of this.tunnels) {
       const u = (x - this.ox) / this.cell - t.i,
         v = (z - this.oz) / this.cell - t.j,
@@ -184,6 +206,26 @@ export class World {
     return i < 0 || j < 0 || i >= this.mw || j >= this.mw
       ? 0
       : this.M[j * this.mw + i];
+  }
+  // zelen z leteckej snimky: 1 rastlina, 0 dlazba, asfalt alebo strecha, -1 bez snimky
+  green(x, z) {
+    const a = ((x / this.k + this.mx0) / (2 * Math.PI * RE) + 0.5) * 262144,
+      b = (0.5 - (-z / this.k + this.my0) / (2 * Math.PI * RE)) * 262144,
+      A = Math.floor(a),
+      B = Math.floor(b),
+      o = this.GT.get(A * 262144 + B);
+    if (o == null) return -1;
+    const i = ((a - A) * 64) | 0,
+      j = ((b - B) * 64) | 0;
+    return (this.GB[o + ((j * 64 + i) >> 3)] >> (i & 7)) & 1;
+  }
+  // da sa tu zasadit strom? kmen musi mat okolo seba zelen, nie chodnik
+  soil(x, z) {
+    let n = 0;
+    for (let i = -1; i < 2; i++)
+      for (let j = -1; j < 2; j++)
+        n += this.green(x + i * 1.6, z + j * 1.6) ? 1 : 0;
+    return n > 6;
   }
   initRoads() {
     this.roads = this.roads.map((r, id) => {
@@ -507,6 +549,7 @@ export class World {
   }
   // kde rastie trava: 0 nic, 1 luka, 2 travnik pri domoch, 3 pole, 4 podrast v lese, 5 zjazdovka
   grassAt(x, z, mg = 0) {
+    if (this.inCut(x, z)) return 0;
     const rp = this.ramp(x, z);
     if (rp)
       return rp.t === 1 || mg
@@ -532,6 +575,8 @@ export class World {
                     ? 1
                     : 0;
     if (!k) return 0;
+    // na dlazdenych dvoroch a parkoviskach trava nerastie
+    if ((k === 2 || m === 7) && this.green(x, z) === 0) return 0;
     const o = (this._ga ||= {});
     for (const id of this.rg.get(key(Math.floor(x / 64), Math.floor(z / 64))) ||
       []) {
@@ -673,7 +718,14 @@ export class World {
         z1,
         lo,
         hi,
-        y: q[10] != null ? q[10] - Y0 : lo * 0.4 + hi * 0.6,
+        y: q[10] ? q[10] - Y0 : lo * 0.4 + hi * 0.6,
+        ro: q[11] || 0,
+        sh: q[12] || 0,
+        f: q[13] || 0,
+        st: q[14] || 0,
+        gx: q[15] || 0,
+        gz: q[16] || 0,
+        tw: q.length > 17 ? q.slice(17) : null,
       };
     });
     this.bg = new Map();
@@ -686,43 +738,270 @@ export class World {
           l.push(q);
         }
   }
-  // ploty a mury ako usecky v mriezke 16 m: [ax, az, bx, bz, vyska, pol hrubky, druh]
+  // je bod v pruhu inej cesty v rovnakej vyske? (cesta popod most sa nerata)
+  inRoad(x, z, y, r, m) {
+    const o = (this._ir ||= {});
+    for (const a of [-2, 2])
+      for (const b of [-2, 2])
+        for (const id of this.rg.get(
+          key(Math.floor((x + a) / 64), Math.floor((z + b) / 64)),
+        ) || []) {
+          const q = this.roads[this.segR[id]];
+          if (q === r || q.tu) continue;
+          this.segAt(x, z, id, o);
+          if (o.d >= q.w / 2 + m) continue;
+          if (!q.ds) {
+            if (y - this.h(x, z) < 1.5) return true;
+            continue;
+          }
+          for (const s of q.ds) {
+            const t = (x - s.ax) * s.dx + (z - s.az) * s.dz;
+            if (t < -1 || t > s.l + 1) continue;
+            const k = Math.max(0, Math.min(1, t / s.l));
+            if (Math.abs(s.y0 + (s.y1 - s.y0) * k - y) < 1.5) return true;
+          }
+        }
+    return false;
+  }
+  // mosty: os dosky (r.ax) a zabradlia (brl) ako suvisle ciary. Zabradlie nikdy netrci do inej cesty a na najazde je len tam, kde je vedla neho zraz
+  bridgeRails() {
+    this.brl = [];
+    for (const r of this.roads) {
+      if (!r.ds?.length) continue;
+      const P = r.dp.filter(
+          (p, i) => !i || Math.hypot(p[0] - r.dp[i - 1][0], p[1] - r.dp[i - 1][1]) >= 0.05,
+        ),
+        n = P.length,
+        D = [];
+      for (let i = 0; i + 1 < n; i++) {
+        const x = P[i + 1][0] - P[i][0],
+          z = P[i + 1][1] - P[i][1],
+          l = Math.hypot(x, z);
+        D.push([x / l, z / l, l]);
+      }
+      const N = P.map((_, i) => {
+          const a = D[Math.max(0, i - 1)],
+            b = D[Math.min(n - 2, i)],
+            x = -a[1] - b[1],
+            z = a[0] + b[0],
+            l = Math.hypot(x, z) || 1,
+            m = Math.min(1.4, 2 / l);
+          return [(x / l) * m, (z / l) * m];
+        }),
+        ext = (i) => (!i && r.ext[0]) || (i === n - 2 && r.ext[1]),
+        go = (step, f) => {
+          for (let i = 0; i + 1 < n; i++) {
+            const m = Math.max(1, Math.ceil(D[i][2] / step));
+            for (let k = i ? 1 : 0; k <= m; k++) {
+              const t = k / m,
+                L = (a, b) => a + (b - a) * t;
+              f({
+                x: L(P[i][0], P[i + 1][0]),
+                z: L(P[i][1], P[i + 1][1]),
+                y: L(P[i][2], P[i + 1][2]),
+                nx: L(N[i][0], N[i + 1][0]),
+                nz: L(N[i][1], N[i + 1][1]),
+                e: !!ext(i),
+                v: k === m && i + 2 < n,
+              });
+            }
+          }
+        };
+      r.ax = [];
+      go(1, (p) => {
+        p.in = this.inRoad(p.x, p.z, p.y, r, 0.2);
+        r.ax.push(p);
+      });
+      if (r.len <= 2.5) continue;
+      for (const s of [-1, 1]) {
+        const off = (r.w / 2 + 0.32) * s;
+        let c = [],
+          l = 0;
+        const end = () => {
+          if (l > 1.2) this.brl.push({ r, s, p: c.filter((q, i) => !i || i === c.length - 1 || q.v) });
+          c = [];
+          l = 0;
+        };
+        go(0.35, (p) => {
+          const x = p.x + p.nx * off,
+            z = p.z + p.nz * off,
+            ok =
+              (!p.e ||
+                p.y - this.h(x + p.nx * s * 0.9, z + p.nz * s * 0.9) > 0.45) &&
+              !this.inRoad(x, z, p.y, r, 0.25);
+          let q = c.at(-1);
+          // kratka medzera v zalomeni (nie krizovatka) sa preklenie
+          if (!ok) {
+            if (
+              q &&
+              (Math.hypot(x - q.x, z - q.z) > 1.4 || this.inRoad(x, z, p.y, r, 0.1))
+            )
+              end();
+            return;
+          }
+          if (q && Math.hypot(x - q.x, z - q.z) > 1.4) {
+            end();
+            q = null;
+          }
+          if (q) l += Math.hypot(x - q.x, z - q.z);
+          c.push({ x, z, y: p.y, nx: p.nx, nz: p.nz, v: p.v });
+        });
+        end();
+      }
+    }
+  }
+  // ploty a mury ako usecky v mriezke 16 m: [ax, az, bx, bz, vyska, pol hrubky, druh]; zabradlia mostov maju navyse vysku oboch koncov
   initFences() {
     this.fg = new Map();
-    const C = 16;
-    for (const f of this.fences)
+    const E = this.brl.flatMap(({ p }) =>
+        p.slice(1).map((b, i) => {
+          const a = p[i];
+          return [a.x, a.z, b.x, b.z, 1.05, 0.05, 17, a.y, b.y];
+        }),
+      );
+    for (const f of [...this.fences, ...E.map((s) => ({ s, p: s.slice(0, 4) }))])
       for (let i = 0; i + 3 < f.p.length; i += 2) {
-        const s = [
+        const s = f.s || [
             f.p[i],
             f.p[i + 1],
             f.p[i + 2],
             f.p[i + 3],
             f.k === 2 ? 1.4 : f.k === 3 ? 0.8 : f.k === 4 ? 0.3 : f.h,
-            f.k === 1 || f.k === 4 ? 0.17 : f.k === 2 ? 0.3 : 0.05,
+            f.k === 1 || f.k === 4 || (f.k > 7 && f.k !== 9 && f.k !== 12 && f.k !== 17)
+              ? 0.17
+              : f.k === 2
+                ? 0.3
+                : 0.05,
             f.k,
           ],
-          l = Math.hypot(s[2] - s[0], s[3] - s[1]),
-          n = Math.max(1, Math.ceil(l / 4)),
-          seen = new Set();
-        if (l < 0.05) continue;
-        for (let q = 0; q <= n; q++) {
-          const x = s[0] + ((s[2] - s[0]) * q) / n,
-            z = s[1] + ((s[3] - s[1]) * q) / n;
-          for (const [a, b] of [
-            [-1, -1],
-            [1, -1],
-            [-1, 1],
-            [1, 1],
-          ]) {
-            const k = key(Math.floor((x + a) / C), Math.floor((z + b) / C));
-            if (seen.has(k)) continue;
-            seen.add(k);
-            let g = this.fg.get(k);
-            if (!g) this.fg.set(k, (g = []));
-            g.push(s);
-          }
-        }
+          l = Math.hypot(s[2] - s[0], s[3] - s[1]);
+        if (l > 0.05) this.addSeg(s, l);
       }
+  }
+  addSeg(s, l) {
+    const n = Math.max(1, Math.ceil(l / 4)),
+      C = 16,
+      seen = new Set();
+    for (let q = 0; q <= n; q++) {
+      const x = s[0] + ((s[2] - s[0]) * q) / n,
+        z = s[1] + ((s[3] - s[1]) * q) / n;
+      for (const [a, b] of [
+        [-1, -1],
+        [1, -1],
+        [-1, 1],
+        [1, 1],
+      ]) {
+        const k = key(Math.floor((x + a) / C), Math.floor((z + b) / C));
+        if (seen.has(k)) continue;
+        seen.add(k);
+        let g = this.fg.get(k);
+        if (!g) this.fg.set(k, (g = []));
+        g.push(s);
+      }
+    }
+  }
+  // pevna prekazka mimo plotov z mapy (muriky, stlpy, lavicky): spodok na oboch koncoch, vyska, pol hrubky
+  seg(ax, az, bx, bz, ya, yb, h, t = 0.12) {
+    const l = Math.hypot(bx - ax, bz - az);
+    if (l > 0.05) this.addSeg([ax, az, bx, bz, h, t, 17, ya, yb], l);
+  }
+  // zarez pred tunelom: rovny chodnik nad opornym murom (teren pod nim je vyhlbeny), inde null
+  initCuts() {
+    for (const c of (this.cuts ||= [])) {
+      const p = c.p;
+      c.b = [1e9, 1e9, -1e9, -1e9];
+      for (let i = 0; i < p.length; i += 6) {
+        c.b[0] = Math.min(c.b[0], p[i] - 16);
+        c.b[1] = Math.min(c.b[1], p[i + 1] - 16);
+        c.b[2] = Math.max(c.b[2], p[i] + 16);
+        c.b[3] = Math.max(c.b[3], p[i + 1] + 16);
+      }
+      // pri portali chodnik plynulo nadvazuje na strechu tunela, aby tam nebol schod
+      const dx = p[6] - p[0],
+        dz = p[7] - p[1],
+        l = Math.hypot(dx, dz),
+        at = (d) => {
+          const x = p[0] - (dx / l) * 0.6 - (dz / l) * c.g * d,
+            z = p[1] - (dz / l) * 0.6 + (dx / l) * c.g * d;
+          return (this.roof(x, z) ?? this.h(x, z)) + Y0;
+        },
+        e = at(7) - p[4],
+        f = at(13) - p[5];
+      for (let i = 0; i < 9 && i * 6 < p.length; i++) {
+        const k = 1 - i / 9,
+          s = k * k * (3 - 2 * k);
+        p[i * 6 + 4] += e * s;
+        p[i * 6 + 5] += f * s;
+      }
+    }
+  }
+  // zakrytie medzery pri portaloch: a, b = vyska chodnika na lavom a pravom mure
+  initLids() {
+    const L = [];
+    for (const r of this.cuts || []) {
+      const l = (this.cuts || []).find((c) => c !== r && c.g < 0 && Math.hypot(c.p[0] - r.p[0], c.p[1] - r.p[1]) < 1);
+      if (r.g < 0 || !l) continue;
+      const p = r.p,
+        n = Math.hypot(p[6] - p[0], p[7] - p[1]);
+      L.push({
+        x: p[0],
+        z: p[1],
+        dx: (p[6] - p[0]) / n,
+        dz: (p[7] - p[1]) / n,
+        w: Math.max(p[3], l.p[3]) + 0.3,
+        a: l.p[4] - Y0,
+        b: p[4] - Y0,
+      });
+    }
+    this.lids = L;
+  }
+  // ako daleko pred portalom tunela bod lezi (0 = nie je pred ziadnym): strecha tam uz nesmie siahat
+  before(x, z) {
+    for (const c of this.cuts || []) {
+      const b = c.b,
+        p = c.p;
+      if (!b || x < b[0] || z < b[1] || x > b[2] || z > b[3]) continue;
+      const l = Math.hypot(p[6] - p[0], p[7] - p[1]),
+        dx = (p[6] - p[0]) / l,
+        dz = (p[7] - p[1]) / l,
+        s = (x - p[0]) * dx + (z - p[1]) * dz;
+      if (s > 0 && s < 14 && Math.abs((x - p[0]) * dz - (z - p[1]) * dx) < 15) return s;
+    }
+    return 0;
+  }
+  // je bod v zareze alebo na chodniku nad nim? (nerastie tam trava)
+  inCut(x, z) {
+    for (const c of this.cuts || []) {
+      const b = c.b;
+      if (!b || x < b[0] || z < b[1] || x > b[2] || z > b[3]) continue;
+      for (let i = 0; i < c.p.length; i += 6) if (Math.hypot(c.p[i] - x, c.p[i + 1] - z) < 14) return true;
+    }
+    return false;
+  }
+  cutTop(x, z) {
+    let Y = null,
+      m = 1e9;
+    for (const c of this.cuts || []) {
+      const b = c.b,
+        p = c.p;
+      if (!b || x < b[0] || z < b[1] || x > b[2] || z > b[3]) continue;
+      for (let i = 0; i + 11 < p.length; i += 6) {
+        const dx = p[i + 6] - p[i],
+          dz = p[i + 7] - p[i + 1],
+          L = dx * dx + dz * dz,
+          q = ((x - p[i]) * dx + (z - p[i + 1]) * dz) / L;
+        if (q < -0.03 || q > 1.03) continue;
+        const d = ((z - p[i + 1]) * dx - (x - p[i]) * dz) / Math.sqrt(L) * c.g,
+          w = p[i + 3] + (p[i + 9] - p[i + 3]) * q;
+        if (d < w - 0.05 || d > w + 9.25 || d > m) continue;
+        m = d;
+        const t = p[i + 4] + (p[i + 10] - p[i + 4]) * q,
+          o = p[i + 5] + (p[i + 11] - p[i + 5]) * q,
+          s = Math.max(8.5, w + 1);
+        Y = (d < s ? t : t + ((o - t) * (d - s)) / (w + 9.3 - s)) - Y0;
+      }
+    }
+    return Y;
   }
   // skoky: r = [x, z, smer, dlzka, sirka, vyska, druh]; 0 hlina, 1 drevo, 2 travnaty hrb
   initRamps() {
@@ -856,8 +1135,9 @@ export class World {
               }
             }
             if (!cr && d >= R) continue;
-            const tp = this.fenceTop(s, qx, qz);
-            if (y > tp - 0.12 || y < tp - s[4] - 3.2) continue;
+            const br = s[7] != null,
+              tp = br ? s[7] + (s[8] - s[7]) * t + s[4] : this.fenceTop(s, qx, qz);
+            if (y > tp - 0.12 || y < tp - s[4] - (br ? 1 : 3.2)) continue;
             let nx, nz;
             if (cr || d < 1e-4) {
               const k = cr || 1;

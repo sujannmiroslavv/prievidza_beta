@@ -270,7 +270,7 @@ export class Nature {
               v < 0.3 + w.h(x, z) / 900 ? 3 : v < 0.7 ? 1 : 0,
               1.45 + u * 0.5,
             );
-          else if (c === 1 && u < 0.8 && w.off(x, z, 2))
+          else if (c === 1 && u < 0.8 && w.off(x, z, 2) && w.soil(x, z))
             add(x, z, v < 0.5 ? 1 : 0, 0.8 + u * 0.5);
           continue;
         }
@@ -295,7 +295,11 @@ export class Nature {
         } else if (m === 1 || m === 0) {
           if (u < 0.008) ((k = v < 0.7 ? 4 : 1), (s *= 0.7));
         }
-        if (k >= 0 && (m === 3 || w.off(x, z, k === 4 ? 0.6 : 1.3)))
+        if (
+          k >= 0 &&
+          w.off(x, z, m === 3 ? 0.7 : k === 4 ? 1 : 1.3) &&
+          (m === 3 || w.soil(x, z))
+        )
           add(x, z, k, s);
       }
     if (!far) {

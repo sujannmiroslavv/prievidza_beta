@@ -1,4 +1,5 @@
 // Auta (vlastne modely + koncept), bicykel a jazdna fyzika.
+import { slide } from "./moto.js";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
@@ -904,7 +905,7 @@ export class Car {
       (want * (this.shift ? 0.82 : 1) - this.rpm) * Math.min(1, dt * 12);
     this.thr = Math.abs(thr);
   }
-  impulse(px, pz, nx, nz, e = 0.2) {
+  impulse(px, pz, nx, nz, e = 0) {
     const rx = px - this.p.x,
       rz = pz - this.p.z,
       vx = this.v.x + this.av.y * rz,
@@ -919,7 +920,7 @@ export class Car {
     const tx = -nz,
       tz = nx,
       vt = vx * tx + vz * tz,
-      jt = -Math.sign(vt) * Math.min(Math.abs(vt) * this.S.m * 0.25, j * 0.25);
+      jt = -Math.sign(vt) * Math.min(Math.abs(vt) * this.S.m * 0.14, j * 0.14);
     this.v.x += (jt * tx) / this.S.m;
     this.v.z += (jt * tz) / this.S.m;
     return -vn;
@@ -944,7 +945,7 @@ export class Car {
             nz = n.z / l;
           this.p.x += nx * 0.12;
           this.p.z += nz * 0.12;
-          hit = Math.max(hit, this.impulse(e.x, e.z, nx, nz, 0.1));
+          hit = Math.max(hit, this.impulse(e.x, e.z, nx, nz));
         }
       }
     }
@@ -986,6 +987,13 @@ export class Car {
       const c = new V3(0, 0, zs[bi]).applyQuaternion(this.q).add(this.p);
       bp[bi][0] = c.x;
       bp[bi][1] = c.z;
+    }
+    // po naraze sa auto neroztoci ani neodskoci, len sa sunie popri prekazke
+    if (hit > 0.5) {
+      this.av.y *= 0.72;
+      this.av.x *= 0.6;
+      this.av.z *= 0.6;
+      if (this.v.y > 0.6) this.v.y = 0.6;
     }
     this.hit = hit;
   }
@@ -1190,6 +1198,7 @@ export class Bike {
     o.z = this.p.z;
     o.px = this._bx;
     o.pz = this._bz;
+    o.nx = null;
     let hit = w.collide(o, 0.42, this.p.y);
     for (const s of solids) {
       const dx = o.x - s[0],
@@ -1197,15 +1206,19 @@ export class Bike {
         d = Math.hypot(dx, dz),
         R = 0.32 + s[2];
       if (d < R && d > 1e-4) {
-        o.x = s[0] + (dx / d) * R;
-        o.z = s[1] + (dz / d) * R;
+        o.nx = dx / d;
+        o.nz = dz / d;
+        o.x = s[0] + o.nx * R;
+        o.z = s[1] + o.nz * R;
         hit = true;
       }
     }
     this.hit = 0;
-    if (hit) {
-      this.hit = Math.abs(this.v);
-      this.v *= 0.35;
+    if (hit && o.nx != null) {
+      const q = slide(o.nx, o.nz, this.a, this.v);
+      this.hit = q.V;
+      this.a = q.a;
+      this.v = q.v;
       this.p.x = o.x;
       this.p.z = o.z;
     }

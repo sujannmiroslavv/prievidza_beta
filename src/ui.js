@@ -33,6 +33,7 @@ const KEYS = [
   ["Shift", "beh, šprint na bicykli, turbo v aute a na motorke"],
   ["Medzerník", "skok, ručná brzda, šmyk"],
   ["F", "výskok na motorke a bicykli"],
+  ["W + Q", "wheelie na motorke, pri pretiahnutí spadneš"],
   ["W / S vo vzduchu", "nakláňanie motorky, dlhým držaním salto"],
   ["A / D vo vzduchu", "otáčanie motorky do strán"],
   ["E", "nastúpiť a vystúpiť"],
@@ -153,7 +154,7 @@ export class UI {
       m,
     );
     $(
-      `<div class="foot">${esc(g.google?.t ? g.google.attr() : PROVIDERS[g.save.prov].attr)}<br>Mapa © prispievatelia OpenStreetMap<br>Výšky DMR 5.0 © ÚGKK SR (CC BY 4.0), Mapterhorn</div>`,
+      `<div class="foot">${esc(g.google?.t ? g.google.attr() : PROVIDERS[g.save.prov].attr)}<br>Mapa © prispievatelia OpenStreetMap<br>Výšky a budovy © ÚGKK SR (CC BY 4.0), Mapterhorn, Freemap</div>`,
       m,
     );
   }
@@ -246,7 +247,8 @@ export class UI {
         rnd: () => {
           q.value = "";
           hits = null;
-          const n = T[town].map((s, i) => i).filter((i) => !T[town][i].at);
+          let n = T[town].map((s, i) => i).filter((i) => !T[town][i].at);
+          if (!n.length) n = T[town].map((s, i) => i);
           draw();
           choose(n[(Math.random() * n.length) | 0], true);
         },
@@ -286,7 +288,7 @@ export class UI {
       }
       G.textContent = (mode ? "Vyraziť: " : "Ísť tam: ") + s.n;
       pb.textContent = s.n;
-      ps.textContent = t + (s.at ? ", terén" : ", " + km(s.len));
+      ps.textContent = t + (s.at ? (t === "Známe miesta" ? "" : ", terén") : ", " + km(s.len));
       const i = s.at ? 0 : Math.max(0, (s.r.n >> 1) - 1),
         x = s.at ? s.at[0] : s.r.p[i * 2],
         z = s.at ? s.at[1] : s.r.p[i * 2 + 1];

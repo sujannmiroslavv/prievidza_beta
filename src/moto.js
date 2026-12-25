@@ -386,6 +386,29 @@ export function motoModel(color = 0xd2541b) {
   return o;
 }
 export const LEAN = 0.5; // naklon v zakrute je miernejsi nez skutocny, aby sa obraz neprevracal
+// naraz do steny, zabradlia, stromu alebo auta: rychlost proti prekazke sa pohlti (ziadne odrazenie), zvysok sa sune popri nej a stroj sa natoci rovnobezne.
+// n = normala prekazky, a = smer, v = rychlost; vrati novy smer, rychlost, silu narazu a ci bol celny
+export function slide(nx, nz, a, v) {
+  const s = Math.sign(v) || 1,
+    fx = Math.sin(a) * s,
+    fz = Math.cos(a) * s,
+    dn = Math.max(0, Math.min(1, -(nx * fx + nz * fz)));
+  if (dn < 0.02) return { a, v, V: 0, dn };
+  let tx = -nz,
+    tz = nx;
+  if (tx * fx + tz * fz < 0) {
+    tx = -tx;
+    tz = -tz;
+  }
+  const d = Math.atan2(tx * s, tz * s) - a,
+    turn = Math.atan2(Math.sin(d), Math.cos(d));
+  return {
+    a: a + turn * (dn < 0.75 ? 0.45 : 0.12),
+    v: v * Math.sqrt(1 - dn * dn) * (1 - 0.12 * dn),
+    V: Math.abs(v) * dn,
+    dn,
+  };
+}
 const TAU = Math.PI * 2,
   wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)),
   clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -419,6 +442,12 @@ export class Moto {
     this.lt = null;
     this.down = null;
     this.trick = null;
+    this.pv = this.tk = 0;
+    this.ft = this.st_ = null;
+    this.yr = 0;
+    this.wv = this.wt = this.wd = 0; // wheelie: rychlost dvihania, trvanie, vzdialenost
+    this.wm = false;
+    this.wheelie = null;
   }
   get speed() {
     return this.v;
@@ -438,9 +467,15 @@ export class Moto {
       this.fv =
       this.tw =
       this.tv =
+      this.yr =
+      this.wv =
+      this.wt =
+      this.wd =
       this.air =
         0;
-    this.lt = this.down = this.trick = null;
+    this.wm = false;
+    this.wheelie = null;
+    this.lt = this.down = this.trick = this.ft = this.st_ = null;
     this._bx = undefined;
     this.pit = this.slope(1e9);
     this.sync(0);
@@ -500,9 +535,10 @@ export class Moto {
         ((this.down.s > 0 ? 1.32 : -1.32) - this.ln) * Math.min(1, dt * 7);
       this.pit += ((on ? an : 0) - this.pit) * Math.min(1, dt * 8);
       this.fl +=
-        (Math.round(this.fl / TAU) * TAU - this.fl) * Math.min(1, dt * 6);
+        (Math.round(this.fl / TAU) * TAU - this.fl) *
+        Math.min(1, dt * (this.down.back ? 3 : 6));
       this.tw += (on ? this.v * 0.25 : 1.5) * dt * this.down.s;
-      this.wh = this.sd = 0;
+      this.wh = this.sd = this.yr = 0;
       if (on) this.air = 0;
       else this.air += dt;
     } else if (on) {
@@ -539,7 +575,17 @@ export class Moto {
             : 0;
       this.sd += (sl - this.sd) * Math.min(1, dt * 4.5);
       if (inp.hand && as > 5) yr *= 1.45;
-      this.a += yr * dt;
+      // yr je skutocne mozne zatacanie a riadi uz len naklon. Smer jazdy zataca zhruba dvakrat ostrejsie (ako v GTA), nabehne hned a po pusteni klavesu hned prestane
+      const tr =
+        Math.min(as * 0.75, 2.3, ((20 + as * 0.3) * (0.35 + 0.65 * mu)) / Math.max(1, as)) *
+        Math.sign(this.v) *
+        inp.steer *
+        (inp.hand && as > 5 ? 1.3 : 1) *
+        (1 - 0.6 * Math.min(1, this.wh / 0.45) * (this.wm ? 1 : 0)); // s prednym kolesom vo vzduchu sa zataca horsie
+      this.yr +=
+        (tr - this.yr) *
+        Math.min(1, dt * (Math.abs(tr) < Math.abs(this.yr) || tr * this.yr < 0 ? 15 : 10));
+      this.a += this.yr * dt;
       this.ln +=
         (Math.atan((-this.v * yr) / 9.81) * LEAN - this.ln) *
         Math.min(1, dt * 5);
@@ -550,56 +596,102 @@ export class Moto {
           : thr && as < 5 && as > 0.5
             ? 0.1
             : 0;
-      this.wh += (wt - this.wh) * Math.min(1, dt * (wt > this.wh ? 3 : 5));
+      // wheelie: potiahnutie s plynom dviha predok, po pusteni klesa. Za bodom rovnovahy sa prevracia dalej sam a zachrani ho len ubratie plynu alebo brzda
+      const pull = inp.wheel && thr > 0.1 && !brk;
+      if (pull && !this.wm && this.v > 1.5) {
+        this.wm = true;
+        this.wv = this.wt = this.wd = 0;
+      }
+      if (this.wm) {
+        const e = this.wh + this.pit * 0.5 - 1;
+        let t = pull
+          ? 0.84 - 0.16 * Math.min(1, as / 40) + (turbo ? 0.2 : 0)
+          : e < 0
+            ? -0.3 + 1.5 * e
+            : 0.25 + 2 * e;
+        if (brk) t = -3;
+        else if (thr <= 0.1) t -= 1;
+        this.wv += (t - this.wv) * Math.min(1, dt * 7);
+        this.wh += this.wv * dt;
+        if (this.wh > 0.25) {
+          this.wt += dt;
+          this.wd += as * dt;
+        }
+        if (this.wh <= 0) {
+          this.cv -= Math.min(2.2, -this.wv);
+          if (this.wt > 1.2) this.wheelie = { t: this.wt, d: this.wd };
+          this.wm = false;
+          this.wh = this.wv = 0;
+        } else if (e > 0.3) {
+          // pretiahnute: jazdec spadne dozadu a motorka ostane lezat
+          this.down = { v: this.v, up: 2, s: 1, back: 1 };
+          this.fl += this.wh;
+          this.wm = false;
+          this.wh = this.wv = 0;
+        }
+      } else
+        this.wh += (wt - this.wh) * Math.min(1, dt * (wt > this.wh ? 3 : 5));
       this.pit += (an - this.pit) * Math.min(1, dt * 14);
       this.air = 0;
     } else {
-      // vo vzduchu: S a W naklanaju dozadu a dopredu, A/D otacaju do stran. Klaves pridava otacavu silu, nie hotovy trik: tuknutie len poopravi naklon,
-      // salto vznikne az dlhsim drzanim a po pusteni sa otacanie utlmi. Klaves drzany uz pri odraze sa nerata, kym ho hrac nepusti
+      // vo vzduchu: S a W naklanaju dozadu a dopredu, A/D otacaju do stran. Drzany klaves postupne roztaca motorku; po pusteni sa otacanie samo dokonci
+      // na najblizsiu celu otocku a motorka sa vyrovna podla letu a svahu pod nou. Klaves drzany uz pri odraze sa nerata, kym ho hrac nepusti
+      if (!this.lt) this.ft = this.st_ = null; // novy skok nesmie dokoncovat otocku z predosleho
       const L = (this.lt ||= {
         t: thr > 0.1,
         b: brk > 0.1,
         s: Math.abs(inp.steer) > 0.3,
-        m: 0,
       });
       if (thr <= 0.1) L.t = false;
       if (brk <= 0.1) L.b = false;
       if (Math.abs(inp.steer) <= 0.3) L.s = false;
       this.air += dt;
-      const au = clamp((this.air - 0.06) / 0.3, 0, 1) * (h > 0.12 ? 1 : 0),
+      const ttg =
+          (this.vy + Math.sqrt(Math.max(0, this.vy * this.vy + 22 * h))) / 11, // cas do dopadu
+        au =
+          clamp((this.air - 0.06) / 0.2, 0, 1) *
+          (h > 0.12 ? 1 : 0) *
+          clamp((ttg - 0.12) / 0.3, 0, 1),
         fi =
           clamp((L.b ? 0 : brk) - (L.t ? 0 : thr) + (inp.lean || 0), -1, 1) *
           au,
         sp = (L.s ? 0 : inp.steer) * au;
-      const spin = (v, i, acc, max) => {
-        if (!i) return v * Math.exp(-dt * 3.4);
-        const u = v * Math.sign(i);
-        return u >= max * Math.abs(i)
-          ? v
-          : v + i * acc * (u < 0 ? 1.9 : 1) * dt;
-      }; // proti smeru otacania sa brzdi rychlejsie
-      this.fv = spin(this.fv, fi, 8.5, 5.4);
+      const spin = (x, v, i, k, acc, max) => {
+        if (Math.abs(i) > 0.05) {
+          this[k] = null;
+          const u = v * Math.sign(i);
+          return u >= max * Math.abs(i)
+            ? v
+            : v + i * acc * (u < 0 ? 2 : 1) * dt;
+        }
+        if (this[k] == null) {
+          const near = Math.round((x + v * 0.3) / TAU),
+            alt = x > near * TAU ? near + 1 : near - 1,
+            tn = Math.abs(near * TAU - x) / 5,
+            ta = Math.abs(alt * TAU - x) / 5;
+          this[k] = (tn > ttg && ta < tn ? alt : near) * TAU;
+        }
+        const e = this[k] - x,
+          lim = clamp(Math.abs(e) / Math.max(0.15, ttg * 0.75), 3.6, 5.6),
+          r = clamp(e * clamp(1.9 / Math.max(0.2, ttg), 2.8, 8), -lim, lim),
+          am = (ttg < 0.6 ? 30 : 13) * dt;
+        return v + clamp(r - v, -am, am);
+      };
+      this.fv = spin(this.fl, this.fv, fi, "ft", 9, 5.6);
       this.fl += this.fv * dt;
-      this.tv = spin(this.tv, sp, 6.5, 5);
+      this.tv = spin(this.tw, this.tv, sp, "st_", 7.5, 5.2);
       this.tw += this.tv * dt;
-      if (fi) L.m = 1;
       if (L.s) this.a += inp.steer * 0.25 * dt;
-      const low = h < 3 && this.vy < 0,
-        want = low ? an : Math.atan2(this.vy, Math.max(6, as)) * 0.8;
-      if (!L.m)
-        this.pit += (want - this.pit) * Math.min(1, dt * (low ? 4 : 1.8));
+      const low = ttg < 0.6,
+        want = low ? an : Math.atan2(this.vy, Math.max(6, as)) * 0.75;
+      this.pit += (want - this.pit) * Math.min(1, dt * (low ? 5 : 2));
       this.pit = clamp(this.pit, -1, 1.1);
-      this.ln += (-sp * 0.34 - this.ln) * Math.min(1, dt * 3);
-      // tesne nad zemou kolesa jemne dosadnu do svahu, ak hrac uz takmer trafil; velku chybu to neopravi
-      if (low) {
-        const ep = wrap(this.pit + this.fl - an),
-          ey = wrap(this.tw),
-          q = Math.min(1, dt * 3);
-        if (L.m && !fi && Math.abs(ep) < 0.8) this.fl -= ep * q;
-        if (!sp && Math.abs(ey) < 0.8) this.tw -= ey * q;
-      }
+      this.ln +=
+        (clamp(-this.tv * 0.13, -0.6, 0.6) * (low ? 0.4 : 1) - this.ln) *
+        Math.min(1, dt * 5);
       this.wh *= Math.exp(-dt * 2);
       this.sd *= Math.exp(-dt * 2);
+      this.yr = this.wv = 0;
     }
     const ox = p.x,
       oz = p.z,
@@ -608,11 +700,32 @@ export class Moto {
     p.z += Math.cos(this.a) * this.v * cs * dt;
     let g1 = w.ground(p.x, p.z, p.y + 0.7);
     if (g1 - p.y > 0.32 + as * dt * 1.5) {
-      p.x = ox;
-      p.z = oz;
-      this.hit = Math.max(this.hit, as);
-      this.v *= -0.15;
-      g1 = g0;
+      // vysoky okraj: skus sa sunut popri nom, inak zastav (bez odrazenia)
+      const mx = p.x - ox,
+        mz = p.z - oz;
+      let ok = 0;
+      for (const r of [0.5, -0.5, 1.1, -1.1]) {
+        const c = Math.cos(r),
+          s = Math.sin(r),
+          X = ox + (mx * c + mz * s) * c,
+          Z = oz + (mz * c - mx * s) * c,
+          g = w.ground(X, Z, p.y + 0.7);
+        if (g - p.y > 0.32 + as * dt * 1.5) continue;
+        p.x = X;
+        p.z = Z;
+        g1 = g;
+        this.a += Math.sign(r) * Math.min(Math.abs(r), dt * 4);
+        this.v *= 1 - Math.min(0.5, dt * 5 * Math.abs(r));
+        ok = 1;
+        break;
+      }
+      if (!ok) {
+        p.x = ox;
+        p.z = oz;
+        this.hit = Math.max(this.hit, as);
+        this.v = 0;
+        g1 = g0;
+      }
     }
     const vg = Math.max(-26, Math.min(16, (g1 - g0) / dt)),
       gr = on ? 9.81 : this.vy > 0 ? 9.2 : 11.4,
@@ -625,7 +738,7 @@ export class Moto {
           ey = wrap(this.tw);
         this.cv -= Math.min(5.5, im * 0.6);
         this.land = im;
-        if (Math.abs(ep) > 1.15 || Math.abs(ey) > 1.25 || im > 18.5)
+        if (Math.abs(ep) > 1.4 || Math.abs(ey) > 1.6 || im > 25)
           this.down = { v: this.v, up: 3.4, s: ey || ep < 0 ? 1 : -1 };
         else {
           const f = Math.round((this.fl + this.pit - an - ep) / TAU),
@@ -633,7 +746,8 @@ export class Moto {
           this.trick = { f, s, air: this.air };
           this.v *=
             (im > 11 ? 0.88 : 1) * (1 - 0.22 * ep * ep) * (1 - 0.25 * ey * ey);
-          this.sd = clamp(ey, -0.7, 0.7);
+          this.a += ey * 0.3;
+          this.sd = ey * 0.7;
           this.pit = an + ep;
           this.fl = this.tw = 0;
         }
@@ -644,6 +758,19 @@ export class Moto {
       p.y = g1;
       this.vy = on ? this.vy + (vg - this.vy) * Math.min(1, dt * 26) : vg;
       if (this.vy < vg) this.vy = vg;
+    } else if (
+      on &&
+      !this.down &&
+      y - g1 < 0.04 + as * dt * 0.3 &&
+      this.vy - vg < (sf < 3 ? 3.6 : 1.8) &&
+      !w.ramp(ox, oz) &&
+      !w.ramp(p.x, p.z)
+    ) {
+      // odpruzenie: drobny zlom cesty kolesa len dotlacia k zemi. Odskoci sa zo skokov, z naozajstnych hrbov a z hran
+      this.cv += Math.min(0.5, (this.vy - vg) * 0.12);
+      this.air = 0;
+      p.y = g1;
+      this.vy += (vg - this.vy) * Math.min(1, dt * 26);
     } else p.y = y;
     this.cv +=
       (-this.cp * 260 - this.cv * 15 - (on ? (inp.brk ? 1.4 : 0) : -3)) * dt;
@@ -672,28 +799,28 @@ export class Moto {
     o.px = this._bx;
     o.pz = this._bz;
     o.nx = null;
-    let hit = this.w.collide(o, 0.5, this.p.y);
-    const dn =
-      hit && o.nx != null
-        ? Math.abs(o.nx * Math.sin(this.a) + o.nz * Math.cos(this.a))
-        : 1;
+    let hit = this.w.collide(o, 0.42, this.p.y);
     for (const s of solids) {
       const dx = o.x - s[0],
         dz = o.z - s[1],
         d = Math.hypot(dx, dz),
-        R = 0.4 + s[2];
+        R = 0.34 + s[2];
       if (d < R && d > 1e-4) {
-        o.x = s[0] + (dx / d) * R;
-        o.z = s[1] + (dz / d) * R;
+        o.nx = dx / d;
+        o.nz = dz / d;
+        o.x = s[0] + o.nx * R;
+        o.z = s[1] + o.nz * R;
         hit = true;
       }
     }
     if (hit) {
-      const V = Math.abs(this.v) * dn;
-      this.hit = Math.max(this.hit, V);
-      if (V > 14 && !this.down)
-        this.down = { v: -this.v * 0.18, up: 3.2 + V * 0.08, s: 1, wall: V };
-      this.v *= 1 - (dn > 0.5 ? 0.72 : 0.35) * dn;
+      const q = slide(o.nx ?? -Math.sin(this.a), o.nz ?? -Math.cos(this.a), this.a, this.v);
+      this.hit = Math.max(this.hit, q.V);
+      // spadne len pri naozaj tvrdom celnom naraze (nad 72 km/h priamo do prekazky)
+      if (q.V > 20 && q.dn > 0.6 && !this.down)
+        this.down = { v: this.v * 0.2, up: 2.6 + q.V * 0.05, s: 1, wall: q.V };
+      if (!this.air) this.a = q.a;
+      this.v = q.v;
       this.p.x = o.x;
       this.p.z = o.z;
     }
@@ -706,20 +833,38 @@ export class Moto {
     o.position.copy(this.p);
     const P_ = this.pit + this.fl;
     o.rotation.set(-P_ - this.wh, this.a + this.sd + this.tw, this.ln, "YXZ");
-    const pk = this.down ? 0 : Math.min(1, Math.abs(Math.sin(this.fl / 2)) * 4);
-    if (pk) {
+    // vo vzduchu sa toci okolo taziska, na zemi okolo kolies; prechod je plynuly
+    this.pv +=
+      ((this.air > 0.02 && !this.down ? 1 : 0) - this.pv) *
+      Math.min(1, dt * (this.air ? 9 : 14));
+    if (this.pv > 0.01) {
       const q = (this._q ||= new V3());
-      q.set(0, 0.8, 0).applyQuaternion(o.quaternion);
-      o.position.x -= q.x * pk;
-      o.position.y += (0.8 - q.y) * pk;
-      o.position.z -= q.z * pk;
+      q.set(0, 0.75, 0).applyQuaternion(o.quaternion);
+      o.position.x -= q.x * this.pv;
+      o.position.y += (0.75 - q.y) * this.pv;
+      o.position.z -= q.z * this.pv;
     }
+    this.tk +=
+      (Math.min(1, (Math.abs(this.fv) + Math.abs(this.tv) * 0.6) / 4.5) -
+        this.tk) *
+      Math.min(1, dt * 6);
     if (this.down) o.position.y += 0.16 * Math.min(1, Math.abs(this.ln));
     this.yo =
       (this.yo || 0) +
       ((this.sf < 3 ? 0.045 : 0) - (this.yo || 0)) * Math.min(1, dt * 12);
     o.position.y += this.yo;
-    if (this.wh > 0.01) o.position.y += Math.sin(this.wh) * 0.7;
+    // na zadnom kolese: otaca sa okolo miesta, kde sa zadne koleso dotyka zeme
+    const th = this.wh + (this.down?.back ? this.fl : 0);
+    if (th > 0.01) {
+      const up = R2 * (1 - Math.cos(th)) - RZ * Math.sin(th),
+        f = RZ * (1 - Math.cos(th)) + R2 * Math.sin(th),
+        cp = Math.cos(this.pit),
+        sp = Math.sin(this.pit),
+        F = f * cp - up * sp;
+      o.position.y += up * cp + f * sp;
+      o.position.x += Math.sin(this.a + this.sd) * F;
+      o.position.z += Math.cos(this.a + this.sd) * F;
+    }
     u.bd.position.y = this.cp;
     u.fork.rotation.y = u.s1.rotation.y = this.st - this.sd * 0.8;
     u.w1.rotation.x = (u.w1.rotation.x + (this.v / R1) * dt) % 6.2832;
@@ -729,6 +874,7 @@ export class Moto {
   }
   pose() {
     const k = this.up || 0,
+      tk = this.tk || 0, // pri salte sa jazdec skrci
       c = this.cp || 0,
       st = this.st || 0,
       at = (s, y, z) => [
@@ -737,8 +883,8 @@ export class Moto {
         0.47 + z * Math.cos(st) - s * 0.34 * Math.sin(st),
       ];
     return {
-      hip: [0, 1.03 + k * 0.14 + c, -0.2 - k * 0.12],
-      lean: 0.34 + k * 0.42,
+      hip: [0, 1.03 + k * 0.14 - tk * 0.1 + c, -0.2 - k * 0.12 + tk * 0.06],
+      lean: 0.34 + k * 0.42 + tk * 0.3,
       feet: [
         [0.2, 0.43 + c, -0.14],
         [-0.2, 0.43 + c, -0.14],

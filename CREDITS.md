@@ -2,6 +2,10 @@
 - Mapové dáta: © prispievatelia OpenStreetMap, ODbL 1.0
 - Satelitné snímky: Esri World Imagery (Esri, Maxar, Earthstar Geographics), načítavajú sa počas hry. Voliteľne Ortofotomozaika SR © GKÚ Bratislava, NLC (CC BY 4.0)
 - Výšky terénu: DMR 5.0 © ÚGKK SR (Úrad geodézie, kartografie a katastra SR), CC BY 4.0, dlaždice Mapterhorn (mapterhorn.com); upravené pre hru: cesty, potoky, mosty a podjazd
+- Tvary a výšky budov: laserové meranie (LLS) © ÚGKK SR, obrysy striech spracoval Freemap Slovakia (freemap.sk); upravené pre hru
+- Farby striech a zelene: Ortofotomozaika SR © GKÚ Bratislava, NLC (CC BY 4.0), použité len ako podklad na výpočet, snímky nie sú súčasťou hry
+- Vzhľad známych budov (zámok, kostoly, úrady): modelované ručne, fotografie a Street View slúžili len na pozretie, nič sa z nich nekopíruje
+- Zvuk motorov: počíta sa priamo v hre (src/engine.js). Nahrávky z OpenGameArt.org (CC0) slúžili len na porovnanie a v hre nie sú
 - Postavy a animácie: Microsoft Rocketbox, MIT
 - Koncept: Car Concept, Khronos glTF Sample Assets, CC BY 4.0
 - Textúry: Poly Haven, CC0
